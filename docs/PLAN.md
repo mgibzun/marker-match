@@ -22,10 +22,10 @@
 |---|---|---|
 | A (ядро) | `src/core/**` кроме `types.ts`, `tests/core/**`, `scripts/core-*` | всё остальное |
 | C (распознавание) | `src/ai/**` кроме `types.ts`, `tests/ai/**`, `scripts/ai-*` | всё остальное |
-| B (интерфейс) | `src/app/**`, `src/features/**`, `src/ui/**`, `src/storage/**`, `src/main.tsx`, `index.html`, `public/**`, `vite.config.ts` | `src/core/**`, `src/ai/**` |
+| B (интерфейс) | `src/app/**`, `src/features/**`, `src/ui/**`, `src/storage/**`, `src/main.ts`, `index.html`, `public/**`, `scripts/dev-server.mjs`, `scripts/build.mjs` | `src/core/**`, `src/ai/**` |
 | Штаб | `docs/**`, `src/core/types.ts`, `src/ai/types.ts`, `package.json`, git | — |
 
-Сессии работают в одной папке и ничего не коммитят. Коммиты делает штаб на границах этапов. Новые зависимости добавляет только сессия B. Изменения контрактов — только через штаб.
+Сессии работают в одной папке и ничего не коммитят. Коммиты делает штаб на границах этапов. Внешних пакетов в проекте нет (реестр npm недоступен). Проверку типов (`scripts/typecheck.mjs`, `tsconfig.json`, `types/**`) ведёт сессия A. Изменения контрактов — только через штаб.
 
 ## Что нужно от пользователя
 
