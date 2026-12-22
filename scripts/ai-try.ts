@@ -5,10 +5,11 @@
  *   node scripts/ai-try.ts legend             только легенда (или card)
  *   node scripts/ai-try.ts --effort low       одна глубина рассуждений на все запросы
  *   node scripts/ai-try.ts --model ИМЯ        другая модель
+ *   node scripts/ai-try.ts --repeat 2         несколько прогонов подряд, чтобы увидеть разброс
  *
  * Запросы платные, расход печатается в конце. Ключ берётся из .env.local (образец — .env.example).
  * Нужны Python с Pillow и подготовленные образцы: python scripts/core-make-fixtures.py
- * Пишет out/ai-report.html — фото с наложенной рамкой и сеткой.
+ * Пишет out/ai-report.html — фото с наложенной рамкой и сеткой, таблицы «прочитано / ожидалось».
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -22,9 +23,9 @@ import type { AiSettings, AiUsage, CardRecognition, LegendRecognition } from '..
 import { findLegend } from '../src/ai/legend.ts';
 import { createSession } from '../src/ai/session.ts';
 import type { Session } from '../src/ai/session.ts';
-import type { Effort } from '../src/ai/transport.ts';
+import type { Effort, MessageResponse } from '../src/ai/transport.ts';
 import { detectLegend, refineCardGrid } from '../src/core/index.ts';
-import type { CardGrid, LegendDetection, Point, Quad, RasterImage } from '../src/core/index.ts';
+import type { CardGrid, Point, Quad, RasterImage } from '../src/core/index.ts';
 
 declare global {
   interface NodeProcess {
@@ -61,7 +62,7 @@ const NUMBERS: (number | null)[] = [
 async function main(): Promise<number> {
   const options = readArguments(process.argv.slice(2));
   if (typeof options === 'string') return stop(options, 1);
-  const { tasks, model, effort } = options;
+  const { tasks, model, effort, repeat } = options;
 
   const missing = tasks.map((task) => (task === 'legend' ? PAGE : CARD)).filter((name) => !existsSync(new URL(`samples/raw/${name}.rgba`, root)));
   if (missing.length) return stop(`Нет подготовленных образцов: ${missing.join(', ')}.\nЗапустите: python scripts/core-make-fixtures.py`);
@@ -79,17 +80,28 @@ async function main(): Promise<number> {
   }
   console.log(`Ключ принят. Модель ${model}, глубина рассуждений: ${effort ?? 'из модуля'}. Идут платные запросы…`);
 
-  const [legend, card] = await Promise.all([
-    tasks.includes('legend') ? run(settings, effort, PAGE, findLegend) : null,
-    tasks.includes('card') ? run(settings, effort, CARD, readCard) : null,
-  ]);
+  const runs: Run<unknown>[] = [];
   const sections: string[] = [];
-  if (legend) sections.push(reportLegend(legend));
-  if (card) sections.push(reportCard(card));
+  for (let round = 1; round <= repeat; round++) {
+    const title = (text: string): string => (repeat > 1 ? `${text}, прогон ${round}` : text);
+    const [legend, card] = await Promise.all([
+      tasks.includes('legend') ? run(settings, effort, PAGE, findLegend) : null,
+      tasks.includes('card') ? run(settings, effort, CARD, readCard) : null,
+    ]);
+    if (legend) {
+      runs.push(legend);
+      sections.push(reportLegend(legend, title('Легенда')));
+    }
+    if (card) {
+      runs.push(card);
+      sections.push(reportCard(card, title('Карточка')));
+    }
+  }
+  const total = `Всего запросов: ${sum(runs.map((r) => r.requests.length))}, стоимость $${sum(runs.map((r) => r.usage.costUsd ?? 0)).toFixed(4)}`;
   mkdirSync(new URL('out/', root), { recursive: true });
-  writeFileSync(new URL('out/ai-report.html', root), pageHtml(sections, `${model}, глубина рассуждений: ${effort ?? 'из модуля'}`));
-  console.log('\nГотово: out/ai-report.html');
-  return legend?.error || card?.error ? 1 : 0;
+  writeFileSync(new URL('out/ai-report.html', root), pageHtml(sections, `${model}, глубина рассуждений: ${effort ?? 'из модуля'}. ${total}`));
+  console.log(`\n${total}\nГотово: out/ai-report.html`);
+  return runs.some((done) => done.error) ? 1 : 0;
 }
 
 type Task = 'legend' | 'card';
@@ -97,17 +109,19 @@ interface Options {
   tasks: Task[];
   model: string;
   effort?: Effort;
+  repeat: number;
 }
 
 /** Строка — сообщение об ошибке. */
 function readArguments(args: string[]): Options | string {
-  const options: Options = { tasks: [], model: DEFAULT_MODEL };
+  const options: Options = { tasks: [], model: DEFAULT_MODEL, repeat: 1 };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === 'legend' || arg === 'card') options.tasks.push(arg);
     else if (arg === '--model' && args[i + 1]) options.model = args[++i];
     else if (arg === '--effort' && EFFORTS.includes(args[i + 1])) options.effort = args[++i] as Effort;
-    else return `Непонятный аргумент: ${arg}\nМожно: legend, card, --model ИМЯ, --effort ${EFFORTS.join('|')}`;
+    else if (arg === '--repeat' && /^[1-5]$/.test(args[i + 1] ?? '')) options.repeat = Number(args[++i]);
+    else return `Непонятный аргумент: ${arg}\nМожно: legend, card, --model ИМЯ, --effort ${EFFORTS.join('|')}, --repeat 1..5`;
   }
   if (!options.tasks.length) options.tasks = ['legend', 'card'];
   return options;
@@ -142,6 +156,12 @@ interface Sent {
   height: number;
   jpeg: string;
 }
+/** Один вопрос модели. Повторы при сбоях связи внутри него не видны. */
+interface Asked {
+  effort: string;
+  seconds: number;
+  response: MessageResponse | null;
+}
 interface Run<T> {
   name: string;
   photo: RasterImage;
@@ -152,6 +172,7 @@ interface Run<T> {
   usage: AiUsage;
   seconds: number;
   sent: Sent[];
+  requests: Asked[];
 }
 
 async function run<T>(settings: AiSettings, effort: Effort | undefined, name: string, recognize: (session: Session, photo: RasterImage) => Promise<T>): Promise<Run<T>> {
@@ -162,13 +183,25 @@ async function run<T>(settings: AiSettings, effort: Effort | undefined, name: st
     sent.push({ width: image.width, height: image.height, jpeg });
     return jpeg;
   };
+  const requests: Asked[] = [];
   const session = createSession({ settings, encodeJpeg }, effort);
+  const { createMessage } = session.transport;
+  session.transport.createMessage = async (body, options) => {
+    const asked: Asked = { effort: body.output_config.effort ?? '—', seconds: 0, response: null };
+    requests.push(asked);
+    const sentAt = performance.now();
+    try {
+      return (asked.response = await createMessage(body, options));
+    } finally {
+      asked.seconds = (performance.now() - sentAt) / 1000;
+    }
+  };
   const start = performance.now();
   const outcome = await recognize(session, photo).then(
     (result) => ({ result, error: '' }),
     (error: unknown) => ({ result: null, error: describe(error) }),
   );
-  return { name, photo, ...outcome, usage: session.meter.total(), seconds: (performance.now() - start) / 1000, sent };
+  return { name, photo, ...outcome, usage: session.meter.total(), seconds: (performance.now() - start) / 1000, sent, requests };
 }
 
 function loadPhoto(name: string): RasterImage {
@@ -194,10 +227,13 @@ function toJpeg({ width, height, data }: RasterImage, quality: number): string {
 /* ---------- Сравнение с правильными ответами ---------- */
 
 const farthest = (a: readonly Point[], b: readonly Point[]): number => Math.max(...a.map((p, i) => distance(p, b[i])));
+const sum = (values: number[]): number => values.reduce((a, b) => a + b, 0);
 const n1 = (v: number): string => v.toFixed(1).replace('.', ',');
-const spent = ({ usage, seconds }: Run<unknown>): string =>
-  `запросов ${usage.requests}, токенов: вход ${usage.inputTokens}, выход ${usage.outputTokens}; ` +
-  `стоимость ${usage.costUsd === null ? 'неизвестна' : `$${usage.costUsd.toFixed(4)}`}; время ${n1(seconds)} с`;
+const spent = ({ usage, seconds, requests }: Run<unknown>): string[] => [
+  `запросов ${requests.length}, токенов: вход ${usage.inputTokens}, выход ${usage.outputTokens}; ` +
+    `стоимость ${usage.costUsd === null ? 'неизвестна' : `$${usage.costUsd.toFixed(4)}`}; время ${n1(seconds)} с`,
+  `по запросам: ${requests.map((q) => `${q.effort} ${n1(q.seconds)} с, выход ${q.response?.usage?.output_tokens ?? '—'}, ${q.response?.stop_reason ?? 'ошибка'}`).join('; ')}`,
+];
 
 /** Печатает и возвращает строки итога. */
 function say(title: string, lines: string[]): string {
@@ -206,38 +242,52 @@ function say(title: string, lines: string[]): string {
   return `<ul>${lines.map((line) => `<li>${escape(line)}</li>`).join('')}</ul>`;
 }
 
-function outerFrame({ squares }: LegendDetection): Quad | null {
-  if (!squares.length) return null;
-  const [first, last] = [squares[0].quad, squares[squares.length - 1].quad];
-  return [first[0], last[1], last[2], first[3]];
-}
-
-function reportLegend(done: Run<LegendRecognition>): string {
+function reportLegend(done: Run<LegendRecognition>, title: string): string {
   const { photo, result, error } = done;
-  if (!result) return section(done, 'Легенда страницы', say('Легенда', [`Ошибка: ${error}`, spent(done)]), '');
+  if (!result) return section(done, title, say(title, [`Ошибка: ${error}`, ...spent(done)]), '');
   const { strip, symbols } = result;
   const found = detectLegend(photo, { quad: strip, count: symbols.length });
-  const truth = outerFrame(detectLegend(photo, { quad: FRAME, count: SYMBOLS.length }));
+  /** Эталон — те же 23 квадрата, что в тестах ядра: найдены по рамке, обведённой вручную. */
+  const { squares: truth } = detectLegend(photo, { quad: FRAME });
+  const [first, last] = [truth[0].quad, truth[truth.length - 1].quad];
+  const drift = found.squares.length === truth.length ? Math.max(...truth.map((s, i) => farthest(s.quad, found.squares[i].quad))) : null;
   const wrong = SYMBOLS.flatMap((s, i) => (symbols[i] === s ? [] : [`${i + 1}-й: ${symbols[i] ?? 'нет'} вместо ${s}`]));
-  const summary = say('Легенда', [
+  const summary = say(title, [
     `значков ${symbols.length} из ${SYMBOLS.length}: ${symbols.join(' ')}`,
     wrong.length ? `ошибки: ${wrong.join('; ')}` : 'все значки верны',
-    `рамка отстоит от настоящей на ${truth ? n1(farthest(strip, truth)) : '?'} px, высота полоски ${n1(distance(strip[0], strip[3]))} px`,
+    `рамка отстоит от настоящей на ${n1(farthest(strip, [first[0], last[1], last[2], first[3]]))} px, высота полоски ${n1(distance(strip[0], strip[3]))} px`,
     `ядро по этой рамке: квадратов ${found.squares.length}, само видит ${found.detectedCount}, уверенность: ${found.confident ? 'да' : 'нет'}`,
-    spent(done),
+    drift === null ? `квадраты не те: в эталоне их ${truth.length}` : `углы всех ${truth.length} квадратов отстоят от эталона не больше чем на ${n1(drift)} px`,
+    ...spent(done),
   ]);
   const tags = found.squares.map(({ quad }, i) => {
     const at = unitToQuad(quad)(0.5, 1.6);
     return tag(at, symbols[i], symbols[i] === SYMBOLS[i] ? 'good' : 'bad');
   });
   const overlay = outline(strip, 'ai') + found.squares.map((s) => outline(s.quad, 'core')).join('') + tags.join('');
-  return section(done, 'Легенда страницы', summary, overlay);
+  const row = (name: string, list: string[]): string => {
+    const cells = Array.from({ length: Math.max(symbols.length, SYMBOLS.length) }, (_, i) => {
+      return `<td class="${symbols[i] === SYMBOLS[i] ? 'good' : 'bad'}">${escape(list[i] ?? '—')}</td>`;
+    });
+    return `<tr><th>${name}</th>${cells.join('')}</tr>`;
+  };
+  return section(done, title, summary, overlay, `<div class="scroll"><table>${row('Прочитано', symbols)}${row('Ожидалось', SYMBOLS)}</table></div>`);
 }
 
-function reportCard(done: Run<CardRecognition>): string {
+/** Сетка, как её назвала модель, до привязки ядром. */
+function rawGrid({ photo, sent, requests }: Run<CardRecognition>): CardGrid {
+  const text = requests[0].response?.content?.filter((block) => block.type === 'text').at(-1)?.text ?? '';
+  const card = JSON.parse(text).cards[0];
+  const [sx, sy] = [photo.width / sent[0].width, photo.height / sent[0].height];
+  const corners = [card.top_left, card.top_right, card.bottom_right, card.bottom_left].map(({ x, y }: Point) => ({ x: x * sx, y: y * sy }));
+  return { rows: card.rows, cols: card.cols, corners: corners as Quad };
+}
+
+function reportCard(done: Run<CardRecognition>, title: string): string {
   const { photo, result, error } = done;
-  if (!result) return section(done, 'Карточка образцов', say('Карточка', [`Ошибка: ${error}`, spent(done)]), '');
+  if (!result) return section(done, title, say(title, [`Ошибка: ${error}`, ...spent(done)]), '');
   const { grid, cells } = result;
+  const raw = rawGrid(done);
   const sameShape = grid.rows === GRID.rows && grid.cols === GRID.cols;
   const truth = refineCardGrid(photo, GRID).grid.corners;
   const place = (i: number): string => `${Math.floor(i / grid.cols) + 1}.${(i % grid.cols) + 1}`;
@@ -250,23 +300,29 @@ function reportCard(done: Run<CardRecognition>): string {
   });
   const pick = (kind: string): number[] => verdicts.flatMap((v, i) => (v === kind ? [i] : []));
   const needless = cells.flatMap((c, i) => (verdicts[i] === 'good' && c.unsure ? [place(i)] : []));
-  const summary = say('Карточка', [
+  const summary = say(title, [
     `сетка ${grid.rows}×${grid.cols}${sameShape ? '' : ' вместо 6×12: сравнение номеров ниже не имеет смысла'}`,
-    `углы отстоят от настоящих на ${n1(farthest(grid.corners, truth))} px`,
+    `углы от модели (${raw.rows}×${raw.cols}) отстоят от настоящих на ${n1(farthest(raw.corners, truth))} px, refineCardGrid по ним: refined ${refineCardGrid(photo, raw).refined}`,
+    `углы после привязки отстоят от настоящих на ${n1(farthest(grid.corners, truth))} px`,
     `верных номеров: ${pick('good').length} из ${NUMBERS.filter((n) => n !== null).length}, один закрыт кляксой`,
     `ошибки без пометки «не уверена»: ${pick('bad').map(said).join('; ') || 'нет'}`,
     `ошибки и пропуски с пометкой: ${pick('doubt').map(said).join('; ') || 'нет'}`,
-    `верные номера с лишней пометкой: ${needless.join(', ') || 'нет'}`,
-    spent(done),
+    `верные номера с лишней пометкой: ${needless.length}${needless.length ? ` (${needless.join(', ')})` : ''}`,
+    ...spent(done),
   ]);
   const map = unitToQuad(grid.corners);
   const at = (i: number): Point => map((i % grid.cols) / (grid.cols - 1), Math.floor(i / grid.cols) / (grid.rows - 1));
-  const overlay = outline(grid.corners, 'ai') + cells.map((c, i) => tag(at(i), String(c.number ?? '—'), verdicts[i])).join('');
+  const overlay = outline(raw.corners, 'ai') + outline(grid.corners, 'core') + cells.map((c, i) => tag(at(i), String(c.number ?? '—'), verdicts[i])).join('');
   const names = Array.from({ length: grid.rows }, (_, r) => {
-    const row = cells.slice(r * grid.cols, (r + 1) * grid.cols);
-    return `<tr>${row.map((c, i) => `<td class="${verdicts[r * grid.cols + i]}"><b>${c.number ?? '—'}</b>${c.unsure ? ' ?' : ''}<br>${escape(c.name ?? '—')}</td>`).join('')}</tr>`;
+    const row = cells.slice(r * grid.cols, (r + 1) * grid.cols).map((c, col) => {
+      const i = r * grid.cols + col;
+      const expected = sameShape ? NUMBERS[i] ?? 'клякса' : '?';
+      return `<td class="${verdicts[i]}"><b>${c.number ?? '—'}</b> / ${expected}${c.unsure ? ' <i>не уверена</i>' : ''}<br>${escape(c.name ?? '—')}</td>`;
+    });
+    return `<tr>${row.join('')}</tr>`;
   });
-  return section(done, 'Карточка образцов', summary, overlay, `<div class="scroll"><table>${names.join('')}</table></div>`);
+  const table = `<p>Прочитано / ожидалось, под ними прочитанное название.</p><div class="scroll"><table>${names.join('')}</table></div>`;
+  return section(done, title, summary, overlay, table);
 }
 
 /* ---------- Страница ---------- */
@@ -299,14 +355,14 @@ svg{display:block;width:100%;background:#eee}
 polygon{fill:none;stroke-width:1.5}.ai{stroke:#ff2fd0}.core{stroke:#00c2ff}
 svg text{font:700 13px system-ui,sans-serif;text-anchor:middle;dominant-baseline:central;paint-order:stroke;stroke:#fff;stroke-width:3px;fill:#1c1c1c}
 svg .good{fill:#0a7a28}svg .doubt{fill:#b36b00}svg .bad{fill:#d0021b}
-table{border-collapse:collapse;font-size:12px;margin:16px 0}td{padding:4px 8px;border:1px solid #e4e4e4;vertical-align:top}
-td.doubt{background:#fff3dc}td.bad{background:#ffe0e0}
+table{border-collapse:collapse;font-size:12px;margin:16px 0}td,th{padding:4px 8px;border:1px solid #e4e4e4;vertical-align:top;text-align:left}
+td i{color:#b36b00}td.doubt{background:#fff3dc}td.bad{background:#ffe0e0}
 .scroll{overflow-x:auto}figure{margin:16px 0}img{max-width:100%}figcaption{color:#707070}
 .key{font-weight:600}
 </style></head><body>
 <h1>Отчёт распознавания</h1>
 <p>${escape(subtitle)}. ${new Date().toLocaleString('ru-RU')}</p>
-<p><span class="key" style="color:#ff2fd0">Розовая рамка</span> — ответ модуля, <span class="key" style="color:#0090c0">голубая</span> — квадраты, найденные ядром по этой рамке.
+<p><span class="key" style="color:#ff2fd0">Розовая рамка</span> — ответ модели, <span class="key" style="color:#0090c0">голубая</span> — квадраты и сетка после уточнения ядром.
 Номера и значки: <span class="key" style="color:#0a7a28">верно</span>, <span class="key" style="color:#b36b00">неверно или пусто, но с пометкой «не уверена»</span>, <span class="key" style="color:#d0021b">ошибка без пометки</span>.</p>
 ${sections.join('\n')}
 </body></html>

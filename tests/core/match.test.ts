@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { assignRows } from '../../src/core/match.ts';
 import { defaultSymbols, deltaE2000, matchLegend, matchPercent } from '../../src/core/index.ts';
 import type { Lab, LegendColor, MarkerColor, MarkerPick } from '../../src/core/index.ts';
-import { random } from './helpers.ts';
+import { assertFast, random } from './helpers.ts';
 
 const randomLab = (rnd: () => number): Lab => [100 * rnd(), 120 * rnd() - 60, 120 * rnd() - 60];
 const legendOf = (labs: Lab[]): LegendColor[] => labs.map((lab, i) => ({ symbol: defaultSymbols(labs.length)[i], lab }));
@@ -141,10 +141,10 @@ test('288 маркеров и 33 значка подбираются быстр�
   const rnd = random(8);
   const legend = legendOf(Array.from({ length: 33 }, () => randomLab(rnd)));
   const markers = markersOf(Array.from({ length: 288 }, () => randomLab(rnd)));
-  const start = performance.now();
-  const picks = matchLegend(legend, markers, { mode: 'unique' });
-  assert.ok(performance.now() - start < 500);
-  assert.equal(new Set(picks.map((p) => p.markerNumber)).size, 33);
+  assertFast(500, () => {
+    const picks = matchLegend(legend, markers, { mode: 'unique' });
+    assert.equal(new Set(picks.map((p) => p.markerNumber)).size, 33);
+  });
 });
 
 test('matchPercent и defaultSymbols', () => {

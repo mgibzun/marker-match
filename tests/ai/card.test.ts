@@ -58,7 +58,7 @@ test('карточка другого размера читается с сет�
 
 test('карточки на фото нет или её углы перепутаны', async (t) => {
   let calls = fakeApi(t, () => answer({ cards: [] }));
-  await assert.rejects(recognizeCard(blank(300, 200), eyes().context), aiError('other', /не найдена/));
+  await assert.rejects(recognizeCard(blank(300, 200), eyes().context), aiError('not-found', /не найдена/));
   assert.equal(calls.length, 1);
 
   const { photo, grid } = drawCard([1000, 700], { x: 80, y: 120 }, 0, 75);

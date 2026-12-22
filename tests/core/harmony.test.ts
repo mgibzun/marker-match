@@ -5,7 +5,7 @@ import { HARMONY_WEIGHT, familyLinks, harmonyTotal, isFlipped, mismatch } from '
 import type { HarmonyTask } from '../../src/core/harmony.ts';
 import { defaultSymbols, matchLegend } from '../../src/core/index.ts';
 import type { Lab, LegendColor, MarkerColor, MarkerPick, MatchMode } from '../../src/core/index.ts';
-import { random } from './helpers.ts';
+import { assertFast, random } from './helpers.ts';
 
 const MODES: MatchMode[] = ['harmony', 'unique', 'nearest'];
 const legendOf = (labs: Lab[]): LegendColor[] => labs.map((lab, i) => ({ symbol: defaultSymbols(labs.length)[i], lab }));
@@ -179,16 +179,10 @@ test('harmony: 30 значков и 288 маркеров не дольше 300 �
   const markers = markersOf(shades(rnd, 288, 24));
   for (const families of [6, 4, 8]) {
     const legend = legendOf(shades(rnd, 30, families));
-    // Повтор до первого удачного замера: нагрузка от соседних процессов замедляет часы в несколько раз,
-    // а медленный код не уложится ни в одном из десяти.
-    const times: number[] = [];
-    do {
-      const start = performance.now();
+    assertFast(300, () => {
       const picks = matchLegend(legend, markers, { mode: 'harmony' });
-      times.push(performance.now() - start);
       assert.equal(new Set(numbers(picks)).size, 30);
-    } while (Math.min(...times) >= 300 && times.length < 10);
-    assert.ok(Math.min(...times) < 300, times.map((t) => t.toFixed(0)).join(', '));
+    });
   }
 });
 

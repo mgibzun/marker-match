@@ -39,6 +39,21 @@ export function createSession({ settings, encodeJpeg, signal }: AiContext, effor
   };
 }
 
+/**
+ * Выполняет операцию целиком. К её ошибке добавляет расход: запросы, на которые успел прийти ответ, уже оплачены.
+ * Прерванный запрос в расход не входит: сколько он стоил, неизвестно.
+ */
+export async function operate<T>(context: AiContext, work: (session: Session) => Promise<T>): Promise<T> {
+  const session = createSession(context);
+  try {
+    return await work(session);
+  } catch (error) {
+    const usage = session.meter.total();
+    if (!(error instanceof AiError) || !usage.requests) throw error;
+    throw new AiError(error.kind, error.message, { cause: error.cause, usage });
+  }
+}
+
 export const modelOf = (settings: AiSettings): string => settings.model.trim() || DEFAULT_MODEL;
 
 export interface Question<T> {

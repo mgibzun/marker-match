@@ -1,0 +1,63 @@
+/** Вкладка «Подбор»: сфотографировать полоску. */
+import { DEMO_PAGE } from '../../app/demo.ts';
+import { go } from '../../app/router.ts';
+import type { Screen } from '../../app/router.ts';
+import { loadDraft, loadSet } from '../../storage/db.ts';
+import { h } from '../../ui/dom.ts';
+import { icon } from '../../ui/icons.ts';
+import { plural, when } from '../../ui/words.ts';
+import { photoButtons, shootingTips } from '../photo/pick.ts';
+import { openPhoto } from './check.ts';
+import { colorStrip } from './strip.ts';
+
+export async function matchScreen(): Promise<Screen> {
+  const [set, draft] = await Promise.all([loadSet(), loadDraft()]);
+  const screen = { title: 'Подбор', tab: 'match' } as const;
+  if (!set.markers.length) {
+    return {
+      ...screen,
+      body: h(
+        'section',
+        { class: 'invite' },
+        icon('markers'),
+        h('h2', null, 'Сначала добавьте свои маркеры'),
+        h(
+          'p',
+          null,
+          'Приложение подбирает цвета по вашим раскрашенным карточкам-образцам. Сфотографируйте хотя бы одну карточку, и можно начинать.',
+        ),
+        h('button', { class: 'button primary big', type: 'button', on: { click: () => go('/markers') } }, 'Добавить маркеры'),
+      ),
+    };
+  }
+  return {
+    ...screen,
+    body: [
+      h('p', { class: 'lead' }, 'Сфотографируйте полоску с цветами на краю страницы. Приложение подскажет, каким маркером красить каждый значок.'),
+      photoButtons({
+        cameraLabel: 'Сфотографировать полоску с цветами',
+        sample: { url: DEMO_PAGE, label: 'Взять образец страницы' },
+        onPhoto: openPhoto,
+      }),
+      draft &&
+        h(
+          'section',
+          { class: 'block' },
+          h('h2', null, 'Последний подбор, не сохранён'),
+          h(
+            'a',
+            { class: 'card-link', href: '#/match/result' },
+            h(
+              'span',
+              { class: 'grow' },
+              h('strong', null, plural(draft.legend.length, 'цвет', 'цвета', 'цветов')),
+              h('span', { class: 'hint' }, when(draft.createdAt)),
+              colorStrip(draft.legend),
+            ),
+            icon('next'),
+          ),
+        ),
+      shootingTips('Снимайте крупно только полоску, чтобы она заняла почти весь кадр'),
+    ],
+  };
+}

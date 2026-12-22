@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { defaultSymbols, deltaE2000, detectLegend, matchLegend, measureCard, refineCardGrid } from '../../src/core/index.ts';
 import type { CardGrid, Quad } from '../../src/core/index.ts';
 import { familyLinks, isFlipped } from '../../src/core/harmony.ts';
-import { loadSample, maxGap, random } from './helpers.ts';
+import { assertFast, loadSample, maxGap, random } from './helpers.ts';
 
 const page = loadSample('page-05-princesses');
 const card = loadSample('painted-card-1');
@@ -114,9 +114,8 @@ test('подбор легенды по карточке во всех режим
   assert.ok(page && card);
   const { cells } = measureCard(card, refineCardGrid(card, CARD_GRID).grid);
   const markers = cells.map((cell, i) => ({ number: i + 1, lab: cell.lab, enabled: true }));
-  const start = performance.now();
+  assertFast(2000, () => detectLegend(page, { quad: PAGE_FRAME }));
   const { squares } = detectLegend(page, { quad: PAGE_FRAME });
-  assert.ok(performance.now() - start < 2000);
   const legend = squares.map((s, i) => ({ symbol: defaultSymbols(23)[i], lab: s.measurement.lab }));
   const unique = matchLegend(legend, markers, { mode: 'unique' });
   const nearest = matchLegend(legend, markers, { mode: 'nearest' });

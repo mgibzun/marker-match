@@ -42,7 +42,7 @@ export async function findLegend(session: Session, photo: RasterImage): Promise<
   const sent = shrink(photo, fitSize(photo, session.limits));
   const scale = photo.width / sent.width;
   const seen = best(await askStrips(session, sent, overviewPrompt(sent), 'medium'));
-  if (!seen) throw new AiError('other', 'Полоска легенды на фото не найдена. Снимите её крупнее или обведите вручную.');
+  if (!seen) throw new AiError('not-found', 'Полоска легенды на фото не найдена. Снимите её крупнее или обведите вручную.');
 
   let strip = move(seen, ({ x, y }) => ({ x: x * scale, y: (y * photo.height) / sent.height }));
   if (Math.min(pitch(seen), seen.size) < READABLE_PITCH) strip = await zoomIn(session, photo, strip);
@@ -70,7 +70,7 @@ async function readZoomed(session: Session, photo: RasterImage, around: Strip, m
   };
   const sent = cutOut(photo, region, fitSize(wanted, session.limits));
   const strip = best(await askStrips(session, sent, zoomPrompt(sent), 'low'));
-  if (!strip) throw new AiError('bad-output', 'Модель не увидела легенду на увеличенном фрагменте.');
+  if (!strip) throw new AiError('not-found', 'Полоску легенды не удалось рассмотреть. Снимите её крупнее или обведите вручную.');
   const map = unitToQuad(region);
   return move(strip, (p) => map(p.x / sent.width, p.y / sent.height));
 }

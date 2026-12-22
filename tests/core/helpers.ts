@@ -1,4 +1,5 @@
-/** Общее для тестов ядра: синтетические фото и загрузка подготовленных образцов. */
+/** Общее для тестов ядра: синтетические фото, загрузка подготовленных образцов, проверка скорости. */
+import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fromLinear, toLinear } from '../../src/core/color.ts';
 import type { LinearRgb } from '../../src/core/color.ts';
@@ -16,6 +17,49 @@ export function random(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+function elapsed(run: () => unknown): number {
+  const start = performance.now();
+  run();
+  return performance.now() - start;
+}
+
+/** Работа, похожая на подбор: тысячи небольших массивов и их суммирование. */
+function probe(): number {
+  const columns = Array.from({ length: 3000 }, (_, k) => new Float64Array(288).map((_, x) => Math.sqrt(k * x + 1)));
+  const row = new Float64Array(288);
+  for (let k = 0; k < 30000; k++) {
+    const [p, q] = [columns[(k * 7919) % 3000], columns[(k * 104729) % 3000]];
+    for (let x = 0; x < 288; x++) row[x] += p[x] - q[x];
+  }
+  return row[5];
+}
+/** Время probe на свободном ноутбуке проекта с небольшим запасом, мс. */
+const PROBE_MS = 25;
+/** Под нагрузкой порог растёт не больше чем во столько раз. */
+const MAX_SLOWDOWN = 4;
+
+/**
+ * Проверяет, что run укладывается в limit миллисекунд на свободном компьютере.
+ *
+ * Тесты идут параллельно, и соседние процессы замедляют счёт в 4–7 раз. Поэтому засчитывается лучший
+ * из пяти запусков, а если не уложился ни один, порог умножается на замедление, измеренное тут же
+ * работой постоянного объёма. На свободном компьютере замедления нет и порог остаётся строгим.
+ */
+export function assertFast(limit: number, run: () => unknown): void {
+  const times: number[] = [];
+  const probes: number[] = [];
+  while (times.length < 5) {
+    times.push(elapsed(run));
+    if (Math.min(...times) < limit) return;
+    probes.push(elapsed(probe));
+  }
+  const slowdown = Math.min(MAX_SLOWDOWN, Math.max(1, Math.min(...probes) / PROBE_MS));
+  assert.ok(
+    Math.min(...times) < limit * slowdown,
+    `запуски, мс: ${times.map((t) => t.toFixed(0)).join(', ')}; порог ${limit} × ${slowdown.toFixed(1)}`,
+  );
 }
 
 export const linear = (rgb: Rgb): LinearRgb => [toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2])];

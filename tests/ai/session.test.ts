@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { recognizeCard, recognizeLegend } from '../../src/ai/index.ts';
 import { UsageMeter } from '../../src/ai/models.ts';
-import type { AiErrorKind } from '../../src/ai/types.ts';
-import { aiError, answer, blank, eyes, failure, fakeApi, promptOf, silence } from './helpers.ts';
+import type { AiContext, AiErrorKind } from '../../src/ai/types.ts';
+import { AiError } from '../../src/ai/types.ts';
+import { aiError, answer, blank, everything, eyes, failure, fakeApi, fastTimers, KEY, promptOf, silence } from './helpers.ts';
 
 const PHOTO = blank(1200, 600);
 const STRIP = {
@@ -168,4 +169,83 @@ test('ошибки API и кодировщика доходят до вызыв�
     throw new Error('мало памяти');
   };
   await assert.rejects(recognizeLegend(PHOTO, { ...context, encodeJpeg }), aiError('other', /подготовить фото/));
+});
+
+/* ---------- Расход в ошибке ---------- */
+
+/** Полоска с шагом 30 пикселей: понадобится второй запрос по увеличенному фрагменту. */
+const SMALL = { strips: [{ ...STRIP, last_square: { x: 280, y: 100 }, square_size: 27 }] };
+
+async function failed(context: AiContext, recognize: typeof recognizeLegend | typeof recognizeCard = recognizeLegend): Promise<AiError> {
+  const error = await recognize(PHOTO, context).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof AiError);
+  assert.ok(!everything(error).includes(KEY));
+  return error;
+}
+
+test('ошибка несёт расход на все запросы, на которые пришёл ответ', async (t) => {
+  fastTimers(t);
+  const once = { model: 'claude-opus-5-6', requests: 1, inputTokens: 1000, outputTokens: 100, costUsd: 0.006 };
+  const twice = { model: 'claude-opus-5-6', requests: 2, inputTokens: 2000, outputTokens: 200, costUsd: 0.012 };
+  const cases: [AiErrorKind, object, () => Response][] = [
+    ['not-found', once, () => answer({ strips: [] })],
+    ['refusal', once, () => answer('', { stop_reason: 'refusal' })],
+    ['bad-output', once, () => answer('', { stop_reason: 'max_tokens' })],
+    ['bad-output', twice, () => answer({})],
+  ];
+  for (const [kind, usage, reply] of cases) {
+    fakeApi(t, reply);
+    const error = await failed(eyes().context);
+    assert.deepEqual([error.kind, error.usage], [kind, usage]);
+  }
+
+  // Первый запрос удался, второй нет: первый всё равно оплачен.
+  const second: [AiErrorKind, () => Response][] = [
+    ['auth', () => failure(401, 'authentication_error')],
+    ['overloaded', () => failure(529, 'overloaded_error')],
+    ['network', () => {
+      throw new TypeError('fetch failed');
+    }],
+  ];
+  for (const [kind, reply] of second) {
+    fakeApi(t, (_, i) => (i ? reply() : answer(SMALL)));
+    const error = await failed(eyes().context);
+    assert.deepEqual([error.kind, error.usage], [kind, once]);
+    if (kind === 'network') assert.match(String(error.cause), /fetch failed/, 'причина не потерялась');
+  }
+});
+
+test('расход в ошибке — null, пока ни на один запрос не пришёл ответ', async (t) => {
+  fastTimers(t);
+  fakeApi(t, () => failure(429, 'rate_limit_error'));
+  assert.equal((await failed(eyes().context)).usage, null);
+  assert.equal((await failed(eyes({ apiKey: '' }).context)).usage, null);
+  assert.equal((await failed(eyes({}, AbortSignal.abort()).context)).usage, null);
+});
+
+test('отмена на втором запросе: расход на первый известен', async (t) => {
+  const controller = new AbortController();
+  fakeApi(t, (call, i) => {
+    if (!i) return answer(SMALL);
+    setTimeout(() => controller.abort(), 0);
+    return silence(call);
+  });
+  const error = await failed(eyes({}, controller.signal).context);
+  assert.deepEqual([error.kind, error.usage?.requests], ['aborted', 1]);
+});
+
+test('карточка: в расход входят и обзор, и фрагменты, прочитанные до ошибки', async (t) => {
+  const corners = { top_left: { x: 100, y: 100 }, top_right: { x: 1100, y: 100 }, bottom_right: { x: 1100, y: 300 }, bottom_left: { x: 100, y: 300 } };
+  const cells = (cols: number): object[] =>
+    [1, 2].flatMap((row) => Array.from({ length: cols }, (_, c) => ({ row, col: c + 1, number: 112, name: null, unsure: false })));
+  // Сетка 2×7 читается двумя фрагментами. Первый прочитан, на втором ключ отклонён.
+  const calls = fakeApi(t, async (_, i) => {
+    if (i === 0) return answer({ cards: [{ ...corners, rows: 2, cols: 7, fully_visible: true }] });
+    if (i === 1) return answer({ cells: cells(4) });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    return failure(401, 'authentication_error');
+  });
+  const error = await failed(eyes().context, recognizeCard);
+  assert.equal(calls.length, 3);
+  assert.deepEqual([error.kind, error.usage?.requests, error.usage?.inputTokens], ['auth', 2, 2000]);
 });

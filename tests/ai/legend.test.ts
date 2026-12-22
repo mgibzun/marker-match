@@ -163,8 +163,18 @@ test('значки передаются как напечатаны: пропу�
 
 test('легенды на фото нет: понятная ошибка, а не пустой результат', async (t) => {
   const calls = fakeApi(t, () => answer({ strips: [] }));
-  await assert.rejects(recognizeLegend(blank(300, 200), eyes().context), aiError('other', /не найдена/));
+  await assert.rejects(recognizeLegend(blank(300, 200), eyes().context), aiError('not-found', /не найдена/));
   assert.equal(calls.length, 1);
+});
+
+test('на увеличенном фрагменте легенды не оказалось: тоже not-found', async (t) => {
+  const photo = blank(1200, 900);
+  drawStrip(photo, { x: 200, y: 500 }, 0, 24);
+  const view = eyes();
+  const reply = honest(view);
+  const calls = fakeApi(t, (call) => (zoomed(call) ? answer({ strips: [] }) : reply(call)));
+  await assert.rejects(recognizeLegend(photo, view.context), aiError('not-found', /обведите вручную/));
+  assert.equal(calls.length, 2);
 });
 
 test('неправдоподобная полоска: вопрос задаётся ещё раз, потом bad-output', async (t) => {

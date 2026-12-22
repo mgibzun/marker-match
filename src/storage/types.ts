@@ -1,0 +1,110 @@
+/** Модель данных (ТЗ, раздел 9). Всё это лежит в IndexedDB и в файле резервной копии. */
+import type { Lab, MatchMode, PickWarning, QualityFlag, Rgb } from '../core/index.ts';
+
+/** Сколько маркеров в наборе пользователя. */
+export const SET_SIZE = 288;
+/** Номера на колпачках (ТЗ, раздел 2, предположение). Номер вне диапазона — повод перепроверить, не ошибка. */
+export const NUMBER_MIN = 112;
+export const NUMBER_MAX = 399;
+
+export interface StoredMarker {
+  number: number;
+  name?: string;
+  lab: Lab;
+  rgb: Rgb;
+  enabled: boolean;
+  /** ISO-дата. */
+  measuredAt: string;
+  /** Откуда взят цвет. Без cardId — измерен отдельно, пипеткой. */
+  source?: { cardId: string; cell: number };
+  quality?: QualityFlag[];
+}
+
+export interface CellColor {
+  lab: Lab;
+  rgb: Rgb;
+  flags: QualityFlag[];
+}
+
+export interface CardLayout {
+  id: string;
+  title: string;
+  rows: number;
+  cols: number;
+  /** Номера маркеров по строкам сверху вниз, слева направо. null — номер неизвестен. */
+  cells: (number | null)[];
+  names?: (string | null)[];
+  /** Номера проверены: при пересъёмке их не нужно вводить или распознавать снова. */
+  confirmed: boolean;
+  /** Цвета последней съёмки, включая ячейки без номера. */
+  colors?: CellColor[];
+  measuredAt?: string;
+}
+
+export interface MarkerSet {
+  id: string;
+  name: string;
+  markers: StoredMarker[];
+  cards: CardLayout[];
+  updatedAt: string;
+  /** Метка набора, поставленного вместе с сайтом. Исчезает при первой правке пользователя. */
+  bundled?: string;
+}
+
+export interface LegendItem {
+  symbol: string;
+  lab: Lab;
+  rgb: Rgb;
+  quality?: QualityFlag[];
+}
+
+export interface StoredPick {
+  markerNumber: number | null;
+  deltaE: number | null;
+  candidates: { markerNumber: number; deltaE: number }[];
+  /** Выбор закреплён пользователем. */
+  locked: boolean;
+  /** Порядковые номера родственных значков в легенде. */
+  related: number[];
+  /** Порядковые номера значков, чей маркер почти не отличается от этого. */
+  similar: number[];
+  warnings: PickWarning[];
+}
+
+/** Готовый код: цвета страницы и выбранные маркеры. */
+export interface PageCode {
+  legend: LegendItem[];
+  mode: MatchMode;
+  /** Столько же, сколько значков, в том же порядке. */
+  picks: StoredPick[];
+  /** Цвета всех маркеров, упомянутых в picks: код читается, даже если набор потом изменился. */
+  palette: Record<string, Rgb>;
+  /** Полоска с фото, маленький JPEG в виде data:. */
+  thumbnail?: string;
+}
+
+export interface PageResult extends PageCode {
+  id: string;
+  bookId: string;
+  page: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Последний подбор, ещё не сохранённый в библиотеку. */
+export interface Draft extends PageCode {
+  createdAt: string;
+}
+
+export interface Book {
+  id: string;
+  title: string;
+  createdAt: string;
+}
+
+/** Случайный идентификатор. crypto.randomUUID доступен только по https, а в локальной сети — http. */
+export function newId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export const now = (): string => new Date().toISOString();
