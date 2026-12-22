@@ -1,11 +1,18 @@
 /** Подбор маркеров под цвета легенды (ТЗ 5.3). */
 import { deltaE2000 } from './color.ts';
-import type { Candidate, LegendColor, MarkerColor, MarkerPick, MatchOptions, PickWarning } from './types.ts';
+import { HARMONY_WEIGHT, disagreement, familyLinks, harmonize, harmonyScores } from './harmony.ts';
+import type { HarmonyTask } from './harmony.ts';
+import type { LegendColor, MarkerColor, MarkerPick, MatchMode, MatchOptions, PickWarning } from './types.ts';
 
 /** ΔE выбранного маркера больше этого — близкого маркера нет. */
 export const NO_CLOSE_MATCH = 10;
 /** ΔE между маркерами разных значков меньше этого — на странице их не различить. */
 export const SIMILAR_MARKERS = 3;
+/**
+ * Маркер сочетается с родственными хуже лучшего возможного больше чем на столько — предупреждение.
+ * На образцах автоматический подбор отстаёт не больше чем на 3,6, явно чужой оттенок — на 5 и больше.
+ */
+export const BREAKS_HARMONY = 4;
 const DEFAULT_TOP_K = 5;
 
 /** Процент совпадения для экрана: 100 − 2·ΔE, не меньше 0, целое. */
@@ -85,23 +92,28 @@ export function assignRows(cost: readonly (readonly number[])[]): number[] {
 /**
  * Подбор. Отключённые маркеры не участвуют, поэтому и закрепление на отключённом или
  * отсутствующем маркере не действует: значок подбирается заново, locked в ответе — false.
- * Закреплённый маркер в режиме unique занят; в режиме nearest повторы допустимы.
+ * Закреплённый маркер в режимах harmony и unique занят; в режиме nearest повторы допустимы.
+ * Порядок маркеров во входном массиве на результат не влияет.
  */
 export function matchLegend(legend: LegendColor[], markers: MarkerColor[], options: MatchOptions): MarkerPick[] {
-  const available = uniqueByNumber(markers.filter((m) => m.enabled));
+  const available = uniqueByNumber(markers.filter((m) => m.enabled)).sort((a, b) => a.number - b.number);
   const topK = Math.max(1, Math.floor(options.topK ?? DEFAULT_TOP_K));
+  const links = familyLinks(legend.map((item) => item.lab));
+  const related = links.map((list) => list.map((link) => legend[link.to].symbol));
   if (!available.length) {
-    return legend.map(({ symbol }) => ({
+    return legend.map(({ symbol }, i) => ({
       symbol,
       markerNumber: null,
       deltaE: null,
       candidates: [],
       locked: false,
+      related: related[i],
       warnings: [],
     }));
   }
 
-  const cost = legend.map((item) => available.map((marker) => deltaE2000(item.lab, marker.lab)));
+  const labs = available.map((marker) => marker.lab);
+  const cost = legend.map((item) => labs.map((lab) => deltaE2000(item.lab, lab)));
   const indexOf = new Map(available.map((marker, i) => [marker.number, i]));
   const pinned = legend.map(({ symbol }) => {
     const locks = options.locked;
@@ -109,29 +121,55 @@ export function matchLegend(legend: LegendColor[], markers: MarkerColor[], optio
     return number === undefined ? undefined : indexOf.get(number);
   });
 
-  const chosen =
-    options.mode === 'nearest'
-      ? cost.map((row, i) => pinned[i] ?? nearestIndex(row))
-      : assignUnique(cost, pinned);
+  const task: HarmonyTask = { cost, markers: labs, links, weight: Math.max(0, options.harmonyWeight ?? HARMONY_WEIGHT) };
+  const chosen = choose(task, pinned, options.mode);
+  const markerOf = (symbol: number) => labs[chosen[symbol]];
+
+  /** Есть маркер, который сочетается с родственными заметно лучше и при этом не слишком далёк от цвета. */
+  const breaksHarmony = (i: number): boolean => {
+    const own = disagreement(links[i], labs[chosen[i]], markerOf);
+    if (own <= BREAKS_HARMONY) return false;
+    const limit = Math.max(NO_CLOSE_MATCH, cost[i][chosen[i]]);
+    return labs.some(
+      (lab, x) =>
+        cost[i][x] <= limit &&
+        (options.mode === 'nearest' || !chosen.includes(x)) &&
+        own - disagreement(links[i], lab, markerOf) > BREAKS_HARMONY,
+    );
+  };
 
   return legend.map(({ symbol }, i) => {
     const pick = chosen[i];
     const deltaE = cost[i][pick];
+    const scores = options.mode === 'harmony' ? harmonyScores(task, chosen, i) : cost[i];
     const warnings: PickWarning[] = [];
     if (deltaE > NO_CLOSE_MATCH) warnings.push('no-close-match');
     const twin = chosen.some(
-      (other, k) => k !== i && (other === pick || deltaE2000(available[other].lab, available[pick].lab) < SIMILAR_MARKERS),
+      (other, k) => k !== i && (other === pick || deltaE2000(labs[other], labs[pick]) < SIMILAR_MARKERS),
     );
     if (twin) warnings.push('similar-to-other');
+    if (breaksHarmony(i)) warnings.push('breaks-harmony');
     return {
       symbol,
       markerNumber: available[pick].number,
       deltaE,
-      candidates: topCandidates(cost[i], available, pick, topK),
+      candidates: topCandidates(scores, pick, topK).map((x) => ({
+        markerNumber: available[x].number,
+        deltaE: cost[i][x],
+        score: scores[x],
+      })),
       locked: pinned[i] !== undefined,
+      related: related[i],
       warnings,
     };
   });
+}
+
+/** Номер маркера для каждого значка. */
+function choose(task: HarmonyTask, pinned: (number | undefined)[], mode: MatchMode): number[] {
+  if (mode === 'nearest') return task.cost.map((row, i) => pinned[i] ?? nearestIndex(row));
+  const unique = assignUnique(task.cost, pinned);
+  return mode === 'unique' ? unique : harmonize(task, unique, pinned.map((p) => p !== undefined));
 }
 
 /**
@@ -139,7 +177,7 @@ export function matchLegend(legend: LegendColor[], markers: MarkerColor[], optio
  * маркеры достаются тем, с кем сумма наименьшая, а остальные получают ближайший маркер с повтором:
  * его ΔE до маркера другого значка равно 0, поэтому предупреждение 'similar-to-other' ставится само.
  */
-function assignUnique(cost: number[][], pinned: (number | undefined)[]): number[] {
+function assignUnique(cost: HarmonyTask['cost'], pinned: (number | undefined)[]): number[] {
   const taken = new Set(pinned.filter((p) => p !== undefined));
   const freeRows = cost.map((_, i) => i).filter((i) => pinned[i] === undefined);
   const freeColumns = (cost[0] ?? []).map((_, j) => j).filter((j) => !taken.has(j));
@@ -160,12 +198,14 @@ function nearestIndex(row: readonly number[]): number {
   return best;
 }
 
-/** Лучшие topK по ΔE. Выбранный маркер всегда в списке: если он хуже, занимает последнее место. */
-function topCandidates(row: number[], markers: MarkerColor[], chosen: number, topK: number): Candidate[] {
-  const order = row.map((_, j) => j).sort((a, b) => row[a] - row[b] || markers[a].number - markers[b].number);
-  const top = order.slice(0, topK);
+/** Лучшие topK по оценке. Выбранный маркер всегда в списке: если он хуже, занимает последнее место. */
+function topCandidates(scores: readonly number[], chosen: number, topK: number): number[] {
+  const top = scores
+    .map((_, x) => x)
+    .sort((a, b) => scores[a] - scores[b] || a - b)
+    .slice(0, topK);
   if (!top.includes(chosen)) top[top.length - 1] = chosen;
-  return top.map((j) => ({ markerNumber: markers[j].number, deltaE: row[j] }));
+  return top;
 }
 
 function uniqueByNumber(markers: MarkerColor[]): MarkerColor[] {

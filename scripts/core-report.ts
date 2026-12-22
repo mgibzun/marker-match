@@ -14,7 +14,16 @@ import {
   refineCardGrid,
   srgbToLab,
 } from '../src/core/index.ts';
-import type { CardGrid, MarkerPick, Measurement, Point, Quad, RasterImage, Rgb } from '../src/core/index.ts';
+import type { CardGrid, Lab, MarkerPick, Measurement, Point, Quad, RasterImage, Rgb } from '../src/core/index.ts';
+import {
+  FAMILY_CHROMA,
+  FAMILY_HUE,
+  FAMILY_LIGHTNESS,
+  HARMONY_WEIGHT,
+  disagreement,
+  familyLinks,
+  isFlipped,
+} from '../src/core/harmony.ts';
 import { UNEVEN_SPREAD, UNEVEN_TAIL, WHITE_CAST_CHROMA, WHITE_CLIPPED_LEVEL, WHITE_DARK_L } from '../src/core/measure.ts';
 
 const root = new URL('../', import.meta.url);
@@ -73,7 +82,8 @@ const [legend, legendMs] = timed(() => detectLegend(page, { quad: FRAME }));
 const symbols = defaultSymbols(legend.squares.length);
 const colors = legend.squares.map((s, i) => ({ symbol: symbols[i], lab: s.measurement.lab }));
 const markers = cells.map((cell, i) => ({ number: NUMBERS[i], lab: cell.lab, enabled: true }));
-const [unique, matchMs] = timed(() => matchLegend(colors, markers, { mode: 'unique' }));
+const [harmony, matchMs] = timed(() => matchLegend(colors, markers, { mode: 'harmony' }));
+const unique = matchLegend(colors, markers, { mode: 'unique' });
 const nearest = matchLegend(colors, markers, { mode: 'nearest' });
 
 /* ---------- Устойчивость ---------- */
@@ -172,19 +182,60 @@ const legendTable = legend.squares
   })
   .join('');
 
-const WARNINGS = { 'no-close-match': 'близкого нет', 'similar-to-other': 'похож на маркер другого значка' };
+const WARNINGS = {
+  'no-close-match': 'близкого нет',
+  'similar-to-other': 'похож на маркер другого значка',
+  'breaks-harmony': 'не сочетается с семейством',
+};
+const rgbOf = (number: number): Rgb => cells[NUMBERS.indexOf(number)].rgb;
 function matchTable(picks: MarkerPick[]): string {
-  const rgbOf = (number: number): Rgb => cells[NUMBERS.indexOf(number)].rgb;
   const rows = picks.map((pick, i) => {
     if (pick.markerNumber === null || pick.deltaE === null) return `<tr><td>${pick.symbol}</td><td colspan="7">нет маркера</td></tr>`;
     const list = pick.candidates
-      .map((c) => `<span class="cand${c.markerNumber === pick.markerNumber ? ' on' : ''}">${swatch(rgbOf(c.markerNumber))}${label(c.markerNumber)} <span class="dim">${n1(c.deltaE)}</span></span>`)
+      .map((c) => `<span class="cand${c.markerNumber === pick.markerNumber ? ' on' : ''}">${swatch(rgbOf(c.markerNumber))}${label(c.markerNumber)} <span class="dim">${n1(c.deltaE)}${c.score === c.deltaE ? '' : ` / ${n1(c.score)}`}</span></span>`)
       .join('');
     return `<tr><td><b>${pick.symbol}</b></td><td class="pair">${swatch(legend.squares[i].measurement.rgb)}${swatch(rgbOf(pick.markerNumber))}</td><td><b>${label(pick.markerNumber)}</b></td><td class="num">${n1(pick.deltaE)}</td><td class="num">${matchPercent(pick.deltaE)} %</td><td>${list}</td><td>${pick.warnings.map((w) => WARNINGS[w]).join(', ')}</td></tr>`;
   });
-  return `<table><thead><tr><th>Значок</th><th>Легенда → маркер</th><th>Номер</th><th class="num">ΔE</th><th class="num">%</th><th>Кандидаты, ΔE</th><th>Предупреждения</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+  return `<table><thead><tr><th>Значок</th><th>Легенда → маркер</th><th>Номер</th><th class="num">ΔE</th><th class="num">%</th><th>Кандидаты: ΔE / оценка</th><th>Предупреждения</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 const sum = (picks: MarkerPick[]): string => n1(picks.reduce((acc, p) => acc + (p.deltaE ?? 0), 0));
+
+/* ---------- Сочетаемость ---------- */
+
+const links = familyLinks(colors.map((c) => c.lab));
+const markerLab = (picks: MarkerPick[], i: number): Lab => cells[NUMBERS.indexOf(picks[i].markerNumber ?? 0)].lab;
+const markerRgb = (picks: MarkerPick[], i: number): Rgb => rgbOf(picks[i].markerNumber ?? 0);
+const legendRgb = (i: number): Rgb => legend.squares[i].measurement.rgb;
+const gap = (picks: MarkerPick[], i: number): number => disagreement(links[i], markerLab(picks, i), (k) => markerLab(picks, k));
+const flippedPairs = (picks: MarkerPick[]): string[] =>
+  links.flatMap((list, i) =>
+    list
+      .filter((link) => link.order > 0 && isFlipped(link, markerLab(picks, i), markerLab(picks, link.to)))
+      .map((link) => `${symbols[i]}–${symbols[link.to]}`),
+  );
+const meanGap = (picks: MarkerPick[]): number => {
+  const tied = picks.map((_, i) => i).filter((i) => links[i].length);
+  return tied.reduce((acc, i) => acc + gap(picks, i), 0) / tied.length;
+};
+const changed = (i: number): boolean => harmony[i].markerNumber !== unique[i].markerNumber;
+
+/** Три ряда плашек: легенда, unique, harmony. Столбцы — значки из list. */
+function strips(list: number[], size: string, numbers: boolean): string {
+  const row = (name: string, rgb: (i: number) => Rgb, text: (i: number) => string, mark: (i: number) => boolean): string =>
+    `<span class="dim">${name}</span>${list
+      .map((i) => `<i class="${mark(i) ? 'mark' : ''}" style="background:${css(rgb(i))};color:${srgbToLab(rgb(i))[0] > 60 ? '#000' : '#fff'}">${text(i)}</i>`)
+      .join('')}`;
+  const none = (): boolean => false;
+  return `<div class="strips ${size}" style="--n:${list.length}">${row('легенда', legendRgb, (i) => symbols[i], none)}${row('разные', (i) => markerRgb(unique, i), (i) => (numbers ? label(unique[i].markerNumber) : ''), none)}${row('сочетаемость', (i) => markerRgb(harmony, i), (i) => (numbers ? label(harmony[i].markerNumber) : ''), changed)}</div>`;
+}
+
+const familyTable = links
+  .map((list, i) => {
+    const family = [i, ...list.map((link) => link.to)].sort((p, q) => colors[q].lab[0] - colors[p].lab[0]);
+    const paid = (harmony[i].deltaE ?? 0) - (unique[i].deltaE ?? 0);
+    return `<tr><td><b>${symbols[i]}</b></td><td>${list.map((link) => symbols[link.to]).join(' ') || '<span class="dim">нет</span>'}</td><td>${strips(family, 'small', false)}</td><td>${label(unique[i].markerNumber)} <span class="dim">${n1(unique[i].deltaE ?? 0)}</span></td><td>${changed(i) ? `<b>${label(harmony[i].markerNumber)}</b>` : label(harmony[i].markerNumber)} <span class="dim">${n1(harmony[i].deltaE ?? 0)}</span></td><td class="num">${changed(i) ? (paid >= 0 ? '+' : '') + n1(paid) : ''}</td><td class="num">${n1(gap(unique, i))} → ${n1(gap(harmony, i))}</td></tr>`;
+  })
+  .join('');
 const darkest = cells.reduce((best, c, i) => (c.lab[0] < cells[best].lab[0] ? i : best), 0);
 
 const html = `<!DOCTYPE html>
@@ -206,6 +257,10 @@ th{font-weight:600;color:#555}.num{text-align:right;font-variant-numeric:tabular
 .found{stroke:#00c2ff}.zone{stroke:#fff}.input{stroke:#ff2fd0;stroke-dasharray:6 4}
 .key{display:inline-block;width:18px;height:0;border-top:3px solid;vertical-align:middle;margin:0 6px 0 14px}
 .tag{font:700 9px system-ui;fill:#b00020}
+.strips{display:grid;grid-template-columns:max-content repeat(var(--n),var(--w));gap:2px 0;align-items:center;font-size:12px}
+.strips.big{--w:44px;margin:12px 0 20px}.strips.small{--w:24px;font-size:11px}
+.strips .dim{padding-right:10px}.strips i{font-style:normal;text-align:center;height:34px;line-height:34px}
+.strips.small i{height:17px;line-height:17px}.strips i.mark{box-shadow:inset 0 -3px 0 #00a0e0}
 .mosaic{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;font-size:13px}.mosaic div{padding:14px 0;text-align:center}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute"><defs>
@@ -235,8 +290,19 @@ ${photo(CARD, [25, 505, 915, 400], cellOverlay, 1.2)}
 <h3>Фото целиком</h3>
 <div style="max-width:640px">${photo(CARD, [0, 0, card.width, card.height], cellOverlay, 1.2)}</div>
 
+<h2>Сочетаемость оттенков</h2>
+<p>Цвета родственные, если близки сразу по светлоте, оттенку и насыщенности. Пределы, когда остальное совпадает: светлота ${FAMILY_LIGHTNESS}, угол оттенка ${FAMILY_HUE}°, насыщенность ${FAMILY_CHROMA}. У серых угол оттенка не считается, важна только близость цветов. Вес сочетаемости ${n1(HARMONY_WEIGHT)}.</p>
+<table><thead><tr><th>Режим</th><th class="num">Сумма ΔE</th><th class="num">Наибольшая ΔE</th><th class="num">Среднее расхождение с семейством</th><th>Перевёрнуто «светлее — темнее»</th></tr></thead><tbody>
+${([['Разные маркеры', unique], ['Сочетаемость', harmony]] as [string, MarkerPick[]][]).map(([name, picks]) => `<tr><td>${name}</td><td class="num">${sum(picks)}</td><td class="num">${n1(Math.max(...picks.map((p) => p.deltaE ?? 0)))}</td><td class="num">${n1(meanGap(picks))}</td><td>${flippedPairs(picks).join(', ') || 'нет'}</td></tr>`).join('')}
+</tbody></table>
+<div class="scroll">${strips(symbols.map((_, i) => i), 'big', true)}</div>
+<p>Синяя черта снизу — маркер, который сочетаемость заменила. В таблице каждая строка — значок и все его родственные от светлого к тёмному. «Расхождение» — насколько разности маркеров в среднем отличаются от разностей в легенде, меньше — лучше.</p>
+<div class="scroll"><table><thead><tr><th>Значок</th><th>Связан с</th><th>Семейство</th><th>Разные, ΔE</th><th>Сочетаемость, ΔE</th><th class="num">Плата, ΔE</th><th class="num">Расхождение</th></tr></thead><tbody>${familyTable}</tbody></table></div>
+
 <h2>Подбор по 72 маркерам карточки</h2>
 <p>Это четверть набора, поэтому часть цветов заведомо без близкого маркера. Номер «?» — «Black Coffee», закрыт кляксой.</p>
+<h3>Сочетаемость оттенков (режим по умолчанию), сумма ΔE ${sum(harmony)}</h3>
+<div class="scroll">${matchTable(harmony)}</div>
 <h3>Разные маркеры, сумма ΔE ${sum(unique)}</h3>
 <div class="scroll">${matchTable(unique)}</div>
 <h3>Ближайший, сумма ΔE ${sum(nearest)}</h3>
@@ -284,4 +350,6 @@ console.log('углы сетки:', grid.corners.map((p) => `(${p.x.toFixed(1)},
 for (const r of stripRows) console.log(`  рамка: ${r.name}: ${r.count}, detectedCount ${r.detected}, confident ${r.confident}, сдвиг ${r.corner?.toFixed(1) ?? '—'} px, ΔE ${r.deltaE?.toFixed(1) ?? '—'}`);
 for (const r of gridRows) console.log(`  сетка: ${r.name}: сдвиг ${r.corner.toFixed(1)} px${r.refined ? '' : ', refined: false'}`);
 console.log('флаги:', everything().flatMap((m) => m.flags).join(', ') || 'нет');
+console.log(`сочетаемость: ΔE ${sum(unique)} → ${sum(harmony)}, расхождение ${n1(meanGap(unique))} → ${n1(meanGap(harmony))}, перевёрнуто: ${flippedPairs(unique).join(' ')} → ${flippedPairs(harmony).join(' ') || 'нет'}`);
+for (const [i, p] of harmony.entries()) if (changed(i)) console.log(`  ${p.symbol}: ${label(unique[i].markerNumber)} (${n1(unique[i].deltaE ?? 0)}) → ${label(p.markerNumber)} (${n1(p.deltaE ?? 0)})`);
 console.log('готово: out/core-report.html');

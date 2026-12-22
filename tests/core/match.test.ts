@@ -86,7 +86,7 @@ test('отключённые маркеры не участвуют ни в по
     assert.deepEqual(pick.candidates.map((c) => c.markerNumber), [101, 102]);
   }
   const [none] = matchLegend(legendOf([[50, 0, 0]]), markers.map((m) => ({ ...m, enabled: false })), { mode: 'unique' });
-  assert.deepEqual(none, { symbol: '1', markerNumber: null, deltaE: null, candidates: [], locked: false, warnings: [] });
+  assert.deepEqual(none, { symbol: '1', markerNumber: null, deltaE: null, candidates: [], locked: false, related: [], warnings: [] });
 });
 
 test('nearest: у каждого значка ближайший маркер, повторы допустимы, закрепление действует', () => {
@@ -133,6 +133,7 @@ test('кандидаты: по возрастанию, нужное число, 
   assert.deepEqual(picks[0].candidates.map((c) => c.markerNumber), [100, 101, 108]);
   for (const { candidates } of picks) {
     candidates.slice(1).forEach((c, i) => assert.ok(c.deltaE >= candidates[i].deltaE));
+    for (const c of candidates) assert.equal(c.score, c.deltaE);
   }
 });
 

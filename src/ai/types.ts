@@ -19,7 +19,8 @@ export interface AiSettings {
 
 /**
  * Кодирование растра в JPEG, результат — base64 без префикса data:.
- * Зависит от платформы, поэтому передаётся снаружи: в браузере canvas, в Node sharp.
+ * quality — по шкале canvas, от 0 до 1.
+ * Зависит от платформы, поэтому передаётся снаружи: в браузере canvas, в Node внешний кодировщик.
  */
 export type JpegEncoder = (image: RasterImage, quality: number) => Promise<string>;
 
@@ -45,7 +46,7 @@ export interface LegendRecognition {
    * первый квадрат (значок «1») у точки [0]. Точность рамки не гарантируется: её уточняет ядро.
    */
   strip: Quad;
-  /** Значки в порядке чтения, по одному на квадрат. */
+  /** Значки в порядке чтения, по одному на квадрат. Нечитаемый значок приходит как '?'. */
   symbols: string[];
   usage: AiUsage;
 }
@@ -72,6 +73,7 @@ export type AiErrorKind =
   | 'network' // нет связи
   | 'rate-limit'
   | 'overloaded'
+  | 'not-found' // на фото не найдена полоска легенды или сетка образцов: интерфейс предлагает ручную разметку
   | 'refusal' // модель отказалась отвечать
   | 'bad-output' // ответ не прошёл схему или проверку
   | 'aborted'
@@ -79,11 +81,14 @@ export type AiErrorKind =
 
 export class AiError extends Error {
   readonly kind: AiErrorKind;
+  /** Расход на запросы, сделанные до ошибки. null, если запросов не было или расход неизвестен. */
+  readonly usage: AiUsage | null;
 
-  constructor(kind: AiErrorKind, message: string, options?: { cause?: unknown }) {
+  constructor(kind: AiErrorKind, message: string, options?: { cause?: unknown; usage?: AiUsage | null }) {
     super(message, options);
     this.name = 'AiError';
     this.kind = kind;
+    this.usage = options?.usage ?? null;
   }
 }
 

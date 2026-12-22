@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaultSymbols, deltaE2000, detectLegend, matchLegend, measureCard, refineCardGrid } from '../../src/core/index.ts';
 import type { CardGrid, Quad } from '../../src/core/index.ts';
+import { familyLinks, isFlipped } from '../../src/core/harmony.ts';
 import { loadSample, maxGap, random } from './helpers.ts';
 
 const page = loadSample('page-05-princesses');
@@ -109,7 +110,7 @@ test('карточка: сдвинутая сетка сходится к той
   assert.deepEqual(refineCardGrid(card, aside), { grid: aside, refined: false });
 });
 
-test('подбор легенды по карточке в обоих режимах, фото обрабатывается быстрее 2 секунд', { skip: skipPage || skipCard }, () => {
+test('подбор легенды по карточке во всех режимах, фото обрабатывается быстрее 2 секунд', { skip: skipPage || skipCard }, () => {
   assert.ok(page && card);
   const { cells } = measureCard(card, refineCardGrid(card, CARD_GRID).grid);
   const markers = cells.map((cell, i) => ({ number: i + 1, lab: cell.lab, enabled: true }));
@@ -121,4 +122,22 @@ test('подбор легенды по карточке в обоих режим
   const nearest = matchLegend(legend, markers, { mode: 'nearest' });
   assert.equal(new Set(unique.map((p) => p.markerNumber)).size, 23);
   unique.forEach((p, i) => assert.ok((p.deltaE ?? 0) >= (nearest[i].deltaE ?? 0)));
+
+  // Легенда напечатана семействами: телесные, бордовые, охры, розовые, голубые, тёмно-серые.
+  const harmony = matchLegend(legend, markers, { mode: 'harmony' });
+  const related = new Map(harmony.map((p) => [p.symbol, p.related]));
+  for (const [a, b] of ['0a', 'bc', 'cd', 'km', 'mn', '89', '45', '12', 'ej']) assert.ok(related.get(a)?.includes(b), a + b);
+  for (const [a, b] of ['8b', '0k', '4p', '7a', '90', '6d']) assert.ok(!related.get(a)?.includes(b), a + b);
+
+  // Порядок «светлее — темнее» исправлен полностью, сумма ΔE выросла меньше чем на 7 %.
+  const links = familyLinks(legend.map((l) => l.lab));
+  const flips = (picks: typeof harmony): number => {
+    const labs = picks.map((p) => markers[(p.markerNumber ?? 0) - 1].lab);
+    return links.flatMap((list, i) => list.filter((link) => isFlipped(link, labs[i], labs[link.to]))).length / 2;
+  };
+  const total = (picks: typeof harmony): number => picks.reduce((sum, p) => sum + (p.deltaE ?? NaN), 0);
+  assert.equal(new Set(harmony.map((p) => p.markerNumber)).size, 23);
+  assert.deepEqual([flips(unique), flips(harmony)], [4, 0]);
+  assert.ok(total(harmony) < 1.07 * total(unique));
+  assert.ok(harmony.every((p) => !p.warnings.includes('breaks-harmony')));
 });

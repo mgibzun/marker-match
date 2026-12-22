@@ -1,15 +1,21 @@
 /**
- * Заглушки модуля распознавания. Сессия C заменяет их настоящей реализацией,
- * сохраняя имена и сигнатуры из AiApi.
+ * Распознавание через Claude API (ТЗ 5.6, 8.1). Публичный интерфейс — AiApi из types.ts.
+ * Модуль даёт только геометрию и текст: цвет измеряет ядро по пикселям фото.
+ * Не использует DOM: одинаково работает в браузере и в Node.
  */
-import { AiError, type AiApi } from './types.ts';
+import { readCard } from './card.ts';
+import { findLegend } from './legend.ts';
+import { createSession, modelOf } from './session.ts';
+import { createTransport } from './transport.ts';
+import type { AiApi } from './types.ts';
 
 export * from './types.ts';
 
-function todo(name: string): never {
-  throw new AiError('other', `ai.${name}: ещё не реализовано`);
-}
+export const recognizeLegend: AiApi['recognizeLegend'] = async (image, context) =>
+  findLegend(createSession(context), image);
 
-export const recognizeLegend: AiApi['recognizeLegend'] = async () => todo('recognizeLegend');
-export const recognizeCard: AiApi['recognizeCard'] = async () => todo('recognizeCard');
-export const checkKey: AiApi['checkKey'] = async () => todo('checkKey');
+export const recognizeCard: AiApi['recognizeCard'] = async (image, context) => readCard(createSession(context), image);
+
+/** Запрос сведений о модели: проверяет ключ и доступ к модели, токенов не тратит. */
+export const checkKey: AiApi['checkKey'] = async (settings, signal) =>
+  createTransport(settings.apiKey).retrieveModel(modelOf(settings), { signal });

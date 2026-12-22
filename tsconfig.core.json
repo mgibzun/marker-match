@@ -1,0 +1,8 @@
+{
+  // Ядро и распознавание: без DOM. Общие для браузера и Node API (fetch, AbortSignal...) описаны
+  // в types/web-common.d.ts, поэтому обращение к document, window или canvas здесь — ошибка.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "lib": ["ES2022"] },
+  "include": ["src/core/**/*", "src/ai/**/*", "types/web-common.d.ts"],
+  "exclude": []
+}

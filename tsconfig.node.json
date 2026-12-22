@@ -1,0 +1,6 @@
+{
+  // Тесты и скрипты: Node. DOM нужен, потому что тесты могут подключать модули интерфейса.
+  "extends": "./tsconfig.json",
+  "include": ["tests/**/*", "scripts/**/*.ts", "types/node.d.ts"],
+  "exclude": []
+}
