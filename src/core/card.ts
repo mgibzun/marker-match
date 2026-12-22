@@ -5,7 +5,7 @@ import { applyHomography, fitHomography, inside, isConvex, midpoint, rectQuad, s
 import type { Homography } from './geometry.ts';
 import { buildMeasurement, combineSides, normalizedLabs, paperColor, sampleZone, whiteFlags } from './measure.ts';
 import { clamp, median, smoothScattered, sortedQuantile, tukeyWeights } from './stats.ts';
-import type { CardGrid, CardMeasurement, Point, Quad, RasterImage } from './types.ts';
+import type { CardGrid, CardGridRefinement, CardMeasurement, Point, Quad, RasterImage } from './types.ts';
 
 /** Зона измерения в долях шага сетки: ширина и высота. */
 export const ZONE_WIDTH = 0.35;
@@ -155,35 +155,41 @@ const NO_SHIFT: Shift = [0, 0, 0, 0, 0];
 /**
  * Уточнить сетку. Сначала перебором ищется сдвиг четырёх углов, при котором образцы ложатся на
  * краску, а промежутки на бумагу; затем по краям каждого пятна строится точная гомография.
- * Если пятна не подтверждают сетку, возвращается исходная.
+ * Если пятна не подтверждают сетку, возвращается исходная и refined: false.
  *
  * Первый проход идёт по билинейной карте, а не по гомографии: независимые ошибки углов дают в
  * гомографии ложную перспективу, и середина сетки уезжает почти на шаг при верных углах.
  */
-export function refineCardGrid(image: RasterImage, approx: CardGrid): CardGrid {
+export function refineCardGrid(image: RasterImage, approx: CardGrid): CardGridRefinement {
+  const grid = snapGrid(image, approx);
+  return grid ? { grid, refined: true } : { grid: approx, refined: false };
+}
+
+/** null — привязка не удалась. */
+function snapGrid(image: RasterImage, approx: CardGrid): CardGrid | null {
   const { rows, cols } = approx;
-  if (rows < 2 || cols < 2 || !isConvex(approx.corners)) return approx;
+  if (rows < 2 || cols < 2 || !isConvex(approx.corners)) return null;
   const frame = affineFrame(approx);
-  if (!frame) return approx;
+  if (!frame) return null;
 
   const coarseMap = paintMap(image, bilinearMap(approx), rows, cols);
   let dv = searchShift(coarseMap, verticalScores(coarseMap, NO_SHIFT), 'v');
   const du = searchShift(coarseMap, horizontalScores(coarseMap, dv), 'u');
   dv = searchShift(coarseMap, verticalScores(coarseMap, du), 'v');
   const coarse = fitBlobs(coarseMap, du, dv, frame);
-  if (!coarse) return approx;
+  if (!coarse) return null;
 
   const h = gridHomography({ rows, cols, corners: coarse });
-  if (!h) return approx;
+  if (!h) return null;
   const fineMap = paintMap(image, (u, v) => applyHomography(h, u, v), rows, cols);
   const corners = fitBlobs(fineMap, NO_SHIFT, NO_SHIFT, frame);
-  if (!corners || !isConvex(corners)) return approx;
+  if (!corners || !isConvex(corners)) return null;
   const moved = corners.some((p, i) => {
     const a = frame.toGrid(p);
     const b = frame.toGrid(approx.corners[i]);
     return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) > MAX_CORNER_SHIFT;
   });
-  return moved ? approx : { rows, cols, corners };
+  return moved ? null : { rows, cols, corners };
 }
 
 function bilinearMap(grid: CardGrid): GridMap {

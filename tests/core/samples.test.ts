@@ -25,7 +25,10 @@ test('страница: 23 квадрата в порядке чтения, бе
   const found = detectLegend(page, { quad: PAGE_FRAME });
   assert.equal(found.squares.length, 23);
   assert.equal(found.confident, true);
+  assert.equal(found.detectedCount, 23);
   assert.deepEqual(detectLegend(page, { quad: PAGE_FRAME, count: 23 }), found);
+  const forced = detectLegend(page, { quad: PAGE_FRAME, count: 21 });
+  assert.deepEqual([forced.squares.length, forced.detectedCount, forced.confident], [21, 23, false]);
   const [first, last] = [found.squares[0].quad, found.squares[22].quad];
   assert.ok(maxGap([first[0], last[1], last[2], first[3]], PAGE_STRIP) < 2);
   // Опорные цвета по порядку значков: «1» почти чёрный, «4» голубой, «8» малиновый, «0» и «k» светлые.
@@ -81,7 +84,8 @@ test('страница: рамка сдвинута вбок мимо полос
 
 test('карточка: 72 образца, самый тёмный — 324 Black', { skip: skipCard }, () => {
   assert.ok(card);
-  const grid = refineCardGrid(card, CARD_GRID);
+  const { grid, refined } = refineCardGrid(card, CARD_GRID);
+  assert.equal(refined, true);
   assert.notDeepEqual(grid, CARD_GRID);
   const { cells } = measureCard(card, grid);
   assert.equal(cells.length, 72);
@@ -92,17 +96,22 @@ test('карточка: 72 образца, самый тёмный — 324 Black
 
 test('карточка: сдвинутая сетка сходится к той же', { skip: skipCard }, () => {
   assert.ok(card);
-  const expected = refineCardGrid(card, CARD_GRID);
+  const expected = refineCardGrid(card, CARD_GRID).grid;
   const rnd = random(21);
   for (let round = 0; round < 4; round++) {
     const corners = expected.corners.map((p) => ({ x: p.x + 58 * (rnd() - 0.5), y: p.y + 48 * (rnd() - 0.5) })) as Quad;
-    assert.ok(maxGap(refineCardGrid(card, { ...CARD_GRID, corners }).corners, expected.corners) < 2);
+    const { grid, refined } = refineCardGrid(card, { ...CARD_GRID, corners });
+    assert.equal(refined, true);
+    assert.ok(maxGap(grid.corners, expected.corners) < 2);
   }
+  // На целый столбец в сторону: у края остаётся пустой столбец, привязывать нельзя.
+  const aside = { ...CARD_GRID, corners: expected.corners.map((p) => ({ x: p.x + 73, y: p.y })) as Quad };
+  assert.deepEqual(refineCardGrid(card, aside), { grid: aside, refined: false });
 });
 
 test('подбор легенды по карточке в обоих режимах, фото обрабатывается быстрее 2 секунд', { skip: skipPage || skipCard }, () => {
   assert.ok(page && card);
-  const { cells } = measureCard(card, refineCardGrid(card, CARD_GRID));
+  const { cells } = measureCard(card, refineCardGrid(card, CARD_GRID).grid);
   const markers = cells.map((cell, i) => ({ number: i + 1, lab: cell.lab, enabled: true }));
   const start = performance.now();
   const { squares } = detectLegend(page, { quad: PAGE_FRAME });

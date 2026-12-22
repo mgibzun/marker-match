@@ -58,4 +58,5 @@ export function checkLegend(found: LegendDetection, scene: ReturnType<typeof leg
     assert.ok(error < 2, `${label}: квадрат ${i}, ΔE ${error.toFixed(2)}, ${square.measurement.lab.map((v) => v.toFixed(1))}`);
   });
   assert.equal(found.confident, true, `${label}: confident`);
+  assert.equal(found.detectedCount, scene.colors.length, `${label}: detectedCount`);
 }

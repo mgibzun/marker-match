@@ -82,10 +82,11 @@ test('refineCardGrid: сетка со сдвигом углов до 40 % шаг
       x: p.x + (2 * rnd() - 1) * 0.4 * stepX,
       y: p.y + (2 * rnd() - 1) * 0.4 * stepY,
     })) as Quad;
-    const refined = refineCardGrid(base.image, { ...base.grid, corners });
-    const error = maxGap(refined.corners, base.grid.corners);
+    const { grid, refined } = refineCardGrid(base.image, { ...base.grid, corners });
+    assert.equal(refined, true, `раунд ${round}`);
+    const error = maxGap(grid.corners, base.grid.corners);
     assert.ok(error < 0.05 * stepX, `раунд ${round}: ошибка угла ${error.toFixed(1)} px при шаге ${stepX.toFixed(0)}`);
-    assert.ok(worstColor(base.image, refined) < 2);
+    assert.ok(worstColor(base.image, grid) < 2);
   }
 });
 
@@ -102,16 +103,21 @@ test('refineCardGrid: работает на фото, повёрнутом на 
     640,
   );
   const corners = grid.corners.map((p, i) => ({ x: p.x + [20, -25, 15, 22][i], y: p.y + [30, 25, -35, 20][i] })) as Quad;
-  assert.ok(maxGap(refineCardGrid(image, { ...grid, corners }).corners, grid.corners) < 6);
+  const result = refineCardGrid(image, { ...grid, corners });
+  assert.equal(result.refined, true);
+  assert.ok(maxGap(result.grid.corners, grid.corners) < 6);
   assert.ok(worstColor(image, grid) < 2);
 });
 
-test('refineCardGrid: если пятен нет, возвращается исходная сетка', () => {
+test('refineCardGrid: привязка не удалась — исходная сетка и refined: false', () => {
   const rnd = random(10);
   const data = Uint8Array.from({ length: 640 * 460 * 4 }, () => 180 + 20 * rnd());
-  assert.deepEqual(refineCardGrid({ width: 640, height: 460, data }, base.grid), base.grid);
+  const blank = { width: 640, height: 460, data };
+  assert.deepEqual(refineCardGrid(blank, base.grid), { grid: base.grid, refined: false }, 'чистая бумага');
   const outside = { ...base.grid, corners: base.grid.corners.map((p) => ({ x: p.x + 5000, y: p.y })) as Quad };
-  assert.deepEqual(refineCardGrid(base.image, outside), outside);
+  assert.deepEqual(refineCardGrid(base.image, outside), { grid: outside, refined: false }, 'сетка вне фото');
+  const single = { ...base.grid, rows: 1 };
+  assert.deepEqual(refineCardGrid(base.image, single), { grid: single, refined: false }, 'одна строка');
 });
 
 test('measurePoint: пипетка в центрах образцов и на бумаге', () => {

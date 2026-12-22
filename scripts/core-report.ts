@@ -67,7 +67,7 @@ function timed<T>(run: () => T): [T, number] {
 
 const page = load(PAGE);
 const card = load(CARD);
-const [grid, gridMs] = timed(() => refineCardGrid(card, GRID));
+const [{ grid, refined }, gridMs] = timed(() => refineCardGrid(card, GRID));
 const [{ cells }, cardMs] = timed(() => measureCard(card, grid));
 const [legend, legendMs] = timed(() => detectLegend(page, { quad: FRAME }));
 const symbols = defaultSymbols(legend.squares.length);
@@ -106,6 +106,7 @@ const stripRows = stripCases.map(([name, quad, count]) => {
   return {
     name,
     count: found.squares.length,
+    detected: found.detectedCount,
     confident: found.confident,
     corner: same ? Math.max(...found.squares.map((s, i) => farthest(s.quad, legend.squares[i].quad))) : null,
     deltaE: same
@@ -129,8 +130,8 @@ const gridCases: [string, [number, number][]][] = [
 ];
 const gridRows = gridCases.map(([name, moves]) => {
   const corners = shift(grid.corners, moves.map(([x, y]) => [x * STEP_X, y * STEP_Y]));
-  const refined = refineCardGrid(card, { ...grid, corners });
-  return { name, corner: farthest(refined.corners, grid.corners), kept: refined.corners === corners };
+  const result = refineCardGrid(card, { ...grid, corners });
+  return { name, corner: farthest(result.grid.corners, grid.corners), refined: result.refined };
 });
 
 /* ---------- Страница ---------- */
@@ -212,7 +213,7 @@ th{font-weight:600;color:#555}.num{text-align:right;font-variant-numeric:tabular
 <image id="${CARD}" href="${dataUrl(CARD)}" width="${card.width}" height="${card.height}"/>
 </defs></svg>
 <h1>Отчёт ядра цвета</h1>
-<p>Найдено квадратов легенды: <b>${legend.squares.length}</b>, уверенно: ${yes(legend.confident)}. Измерено образцов карточки: <b>${cells.length}</b>, самый тёмный: <b>${label(NUMBERS[darkest])}</b> (L ${n1(cells[darkest].lab[0])}).
+<p>Найдено квадратов легенды: <b>${legend.squares.length}</b>, уверенно: ${yes(legend.confident)}. Сетка карточки привязана: ${yes(refined)}. Измерено образцов карточки: <b>${cells.length}</b>, самый тёмный: <b>${label(NUMBERS[darkest])}</b> (L ${n1(cells[darkest].lab[0])}).
 Время: сетка ${gridMs.toFixed(0)} мс, карточка ${cardMs.toFixed(0)} мс, легенда ${legendMs.toFixed(0)} мс, подбор ${matchMs.toFixed(0)} мс.</p>
 <p>На фото:<span class="key" style="color:#ff2fd0"></span>вход (примерная рамка или сетка)<span class="key" style="color:#00c2ff"></span>найденный квадрат<span class="key" style="color:#bbb"></span>зона, с которой снят цвет (белый контур)</p>
 
@@ -244,11 +245,11 @@ ${photo(CARD, [25, 505, 915, 400], cellOverlay, 1.2)}
 <h2>Устойчивость к неточному входу</h2>
 <p>Отклонения считаются от результата выше: наибольший сдвиг угла квадрата и наибольшая разница измеренного цвета.</p>
 <div class="cols">
-<div><h3>Рамка легенды</h3><table><thead><tr><th>Вход</th><th class="num">Квадратов</th><th>Уверенно</th><th class="num">Сдвиг, px</th><th class="num">ΔE</th></tr></thead><tbody>
-${stripRows.map((r) => `<tr><td>${r.name}</td><td class="num">${r.count}</td><td>${yes(r.confident)}</td><td class="num">${r.corner === null ? '—' : n1(r.corner)}</td><td class="num">${r.deltaE === null ? '—' : n1(r.deltaE)}</td></tr>`).join('')}
+<div><h3>Рамка легенды</h3><table><thead><tr><th>Вход</th><th class="num">Квадратов</th><th class="num">Видит само ядро</th><th>Уверенно</th><th class="num">Сдвиг, px</th><th class="num">ΔE</th></tr></thead><tbody>
+${stripRows.map((r) => `<tr><td>${r.name}</td><td class="num">${r.count}</td><td class="num">${r.detected}</td><td>${yes(r.confident)}</td><td class="num">${r.corner === null ? '—' : n1(r.corner)}</td><td class="num">${r.deltaE === null ? '—' : n1(r.deltaE)}</td></tr>`).join('')}
 </tbody></table></div>
 <div><h3>Сетка карточки</h3><table><thead><tr><th>Вход</th><th class="num">Сдвиг угла, px</th><th>Итог</th></tr></thead><tbody>
-${gridRows.map((r) => `<tr><td>${r.name}</td><td class="num">${n1(r.corner)}</td><td>${r.kept ? 'возвращена исходная' : 'привязана'}</td></tr>`).join('')}
+${gridRows.map((r) => `<tr><td>${r.name}</td><td class="num">${n1(r.corner)}</td><td>${r.refined ? 'привязана' : 'не привязана, возвращена исходная'}</td></tr>`).join('')}
 </tbody></table></div>
 </div>
 
@@ -278,9 +279,9 @@ const target = new URL('out/core-report.html', root);
 writeFileSync(target, html);
 
 console.log(`легенда: ${legend.squares.length} квадратов, confident: ${legend.confident}, ${legendMs.toFixed(0)} мс`);
-console.log(`карточка: ${cells.length} образцов, самый тёмный ${label(NUMBERS[darkest])}, сетка ${gridMs.toFixed(0)} мс, измерение ${cardMs.toFixed(0)} мс`);
+console.log(`карточка: ${cells.length} образцов, самый тёмный ${label(NUMBERS[darkest])}, refined: ${refined}, сетка ${gridMs.toFixed(0)} мс, измерение ${cardMs.toFixed(0)} мс`);
 console.log('углы сетки:', grid.corners.map((p) => `(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`).join(' '));
-for (const r of stripRows) console.log(`  рамка: ${r.name}: ${r.count}, confident ${r.confident}, сдвиг ${r.corner?.toFixed(1) ?? '—'} px, ΔE ${r.deltaE?.toFixed(1) ?? '—'}`);
-for (const r of gridRows) console.log(`  сетка: ${r.name}: сдвиг ${r.corner.toFixed(1)} px${r.kept ? ', возвращена исходная' : ''}`);
+for (const r of stripRows) console.log(`  рамка: ${r.name}: ${r.count}, detectedCount ${r.detected}, confident ${r.confident}, сдвиг ${r.corner?.toFixed(1) ?? '—'} px, ΔE ${r.deltaE?.toFixed(1) ?? '—'}`);
+for (const r of gridRows) console.log(`  сетка: ${r.name}: сдвиг ${r.corner.toFixed(1)} px${r.refined ? '' : ', refined: false'}`);
 console.log('флаги:', everything().flatMap((m) => m.flags).join(', ') || 'нет');
 console.log('готово: out/core-report.html');

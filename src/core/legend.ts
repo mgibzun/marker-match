@@ -119,7 +119,9 @@ export function detectLegend(image: RasterImage, strip: LegendStrip): LegendDete
 
   const { band, columns, extent } = found;
   let { split, confident } = found;
-  if (count !== undefined && split && split.bounds.length - 1 !== count) {
+  // Полоска есть, но деление внутри неё не нашлось — тоже 0: число квадратов ниже лишь прикинуто.
+  const detectedCount = split ? split.bounds.length - 1 : 0;
+  if (count !== undefined && split && detectedCount !== count) {
     split = extendToCount(columns, split, count);
     confident = false;
   }
@@ -129,7 +131,7 @@ export function detectLegend(image: RasterImage, strip: LegendStrip): LegendDete
     split = guessedSplit(evenBounds(extent, n));
     confident = n === 1 && count === 1;
   }
-  return { squares: measureSquares(image, band, columns, split), confident };
+  return { squares: measureSquares(image, band, columns, split), confident, detectedCount };
 }
 
 /** Первое уверенное деление с ожидаемым числом квадратов, иначе лучшее из найденных. */
@@ -850,7 +852,7 @@ function measureSquare(image: RasterImage, quad: Quad, white: LinearRgb): Legend
 
 /** Полоска не найдена: рамка делится поровну на count. Без count возвращать нечего. */
 function splitFrame(image: RasterImage, quad: Quad, count: number | undefined): LegendDetection {
-  if (count === undefined) return { squares: [], confident: false };
+  if (count === undefined) return { squares: [], confident: false, detectedCount: 0 };
   const h = quadHomography(quad);
   const squares: LegendSquare[] = [];
   for (let i = 0; i < count; i++) {
@@ -860,5 +862,5 @@ function splitFrame(image: RasterImage, quad: Quad, count: number | undefined): 
     const white = combineSides(beside(-PAPER_FAR, -PAPER_NEAR), beside(1 + PAPER_NEAR, 1 + PAPER_FAR)) ?? [1, 1, 1];
     squares.push({ quad: square, measurement: measureSquare(image, square, white) });
   }
-  return { squares, confident: false };
+  return { squares, confident: false, detectedCount: 0 };
 }

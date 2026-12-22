@@ -62,6 +62,16 @@ export interface CardGrid {
   cols: number;
 }
 
+export interface CardGridRefinement {
+  /** Уточнённая сетка. Если привязка не удалась — исходная сетка без изменений. */
+  grid: CardGrid;
+  /**
+   * false — привязать сетку к пятнам краски не удалось: интерфейс просит проверить метки вручную.
+   * Сетка из одной строки или одного столбца не привязывается никогда.
+   */
+  refined: boolean;
+}
+
 export interface CardMeasurement {
   grid: CardGrid;
   /** По строкам сверху вниз, в строке слева направо. Длина rows * cols. */
@@ -73,6 +83,7 @@ export interface CardMeasurement {
 export interface LegendStrip {
   /**
    * Рамка вокруг полоски. Сторона [0]→[1] идёт вдоль полоски, первый квадрат (значок «1») у точки [0].
+   * Направление ядро не проверяет: за то, с какого конца «1», отвечает вызывающая сторона (ИИ или пользователь).
    * Рамка может быть неточной: шире полоски, с бумагой и линиями рисунка по краям,
    * с ошибкой до половины высоты полоски в любую сторону.
    */
@@ -92,6 +103,12 @@ export interface LegendDetection {
   squares: LegendSquare[];
   /** false — сегментация сомнительна: интерфейс просит проверить число квадратов. */
   confident: boolean;
+  /**
+   * Сколько квадратов дала сама сегментация, до приведения к LegendStrip.count.
+   * Отличается от squares.length, когда полоску пришлось делить поровну.
+   * 0 — полоска не найдена или найдена, но разделить её на квадраты не удалось.
+   */
+  detectedCount: number;
 }
 
 /* ---------- Подбор ---------- */
@@ -136,7 +153,11 @@ export interface MatchOptions {
   mode: MatchMode;
   /** Сколько кандидатов возвращать на значок. По умолчанию 5. */
   topK?: number;
-  /** Закреплённые пользователем выборы: значок → номер маркера. Остальные подбираются с их учётом. */
+  /**
+   * Закреплённые пользователем выборы: значок → номер маркера. Остальные подбираются с их учётом.
+   * Закрепление на отключённом или отсутствующем маркере не действует: значок подбирается заново, locked: false.
+   * В режиме nearest закреплённый маркер может повториться у другого значка.
+   */
   locked?: Record<string, number>;
 }
 
@@ -149,13 +170,13 @@ export interface CoreApi {
   deltaE2000(a: Lab, b: Lab): number;
   /** Процент совпадения для экрана: 100 − 2·ΔE, не меньше 0, целое. */
   matchPercent(deltaE: number): number;
-  /** Значки по умолчанию: 1..9, 0, затем a..z без i, l, o. */
+  /** Значки по умолчанию: 1..9, 0, затем a..z без i, l, o (33 значка); дальше заглавные буквы, затем номера. */
   defaultSymbols(count: number): string[];
 
   /** Измерить все образцы карточки по сетке. */
   measureCard(image: RasterImage, grid: CardGrid): CardMeasurement;
   /** Уточнить примерную сетку (от ИИ или от руки): привязать центры к реальным пятнам краски. */
-  refineCardGrid(image: RasterImage, approx: CardGrid): CardGrid;
+  refineCardGrid(image: RasterImage, approx: CardGrid): CardGridRefinement;
   /** Пипетка: измерить цвет в круге с локальным белым вокруг (ТЗ FR-5). */
   measurePoint(image: RasterImage, center: Point, radius: number): Measurement;
 
