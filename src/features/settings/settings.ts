@@ -4,11 +4,13 @@ import { isDemo } from '../../app/demo.ts';
 import { refresh } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import { appVersion } from '../../app/update.ts';
-import { BackupError, makeBackup, parseBackup, restoreBackup } from '../../storage/backup.ts';
+import { BackupError, isSetOnly, libraryLoss, makeBackup, parseBackup, restoreBackup } from '../../storage/backup.ts';
 import type { Backup } from '../../storage/backup.ts';
+import { loadSet } from '../../storage/db.ts';
 import { loadKey, loadSettings, saveKey, saveSettings } from '../../storage/settings.ts';
 import type { Settings } from '../../storage/settings.ts';
 import { fill, h } from '../../ui/dom.ts';
+import type { Child } from '../../ui/dom.ts';
 import { guideLink } from '../../ui/guide-link.ts';
 import { ask, busy, oops, toast } from '../../ui/sheet.ts';
 import { plural, when } from '../../ui/words.ts';
@@ -126,6 +128,7 @@ function dataSection(): HTMLElement {
     h('button', { class: 'button', type: 'button', on: { click: () => void exportFile('all') } }, 'Сохранить копию'),
     h('button', { class: 'button', type: 'button', on: { click: () => file.click() } }, 'Загрузить из копии'),
     h('button', { class: 'link', type: 'button', on: { click: () => void exportFile('set') } }, 'Сохранить только набор маркеров'),
+    h('p', { class: 'hint' }, 'Файл, где только набор, при загрузке меняет одни маркеры. Книги и страницы остаются.'),
     file,
   );
 }
@@ -160,22 +163,44 @@ async function importFile(file: File): Promise<void> {
     oops(error instanceof BackupError ? error.message : 'Не получилось прочитать файл.', error);
     return;
   }
-  const { set, books, pages, exportedAt } = backup;
-  const contents = `В файле от ${when(exportedAt).replace('сегодня в', 'сегодня,')}: ${plural(set.markers.length, 'маркер', 'маркера', 'маркеров')}, ${plural(books.length, 'книга', 'книги', 'книг')}, ${plural(pages.length, 'страница', 'страницы', 'страниц')}.`;
+  const setOnly = isSetOnly(backup);
   const yes = await ask({
-    title: 'Заменить все данные?',
-    text: `${contents} Всё, что есть в приложении сейчас, заменится данными из файла.`,
-    yes: 'Заменить',
+    title: setOnly ? 'Заменить набор маркеров?' : 'Заменить все данные?',
+    text: setOnly ? await aboutSet(backup) : await aboutEverything(backup),
+    yes: setOnly ? 'Заменить набор' : 'Заменить всё',
     danger: true,
   });
   if (!yes) return;
   try {
     await restoreBackup(backup);
-    toast('Данные загружены');
+    toast(setOnly ? 'Набор загружен' : 'Данные загружены');
     await refresh();
   } catch (error) {
     oops('Не получилось записать данные.', error);
   }
+}
+
+async function aboutSet(backup: Backup): Promise<Child> {
+  const now = (await loadSet()).markers.length;
+  return [
+    h('p', null, `Файл сохранён ${when(backup.exportedAt)}, в нём ${plural(backup.set.markers.length, 'маркер', 'маркера', 'маркеров')}.${now ? ` Они встанут вместо нынешних, сейчас их ${now}.` : ''}`),
+    h('p', null, 'Книги и сохранённые страницы останутся как есть.'),
+  ];
+}
+
+/** Полная копия заменяет и библиотеку, поэтому сначала говорим, сколько страниц пропадёт. */
+async function aboutEverything(backup: Backup): Promise<Child> {
+  const { set, books, pages } = backup;
+  const { lost, reverted } = await libraryLoss(backup);
+  return [
+    lost > 0 && h('p', { class: 'note' }, h('strong', null, `Из библиотеки ${lost % 10 === 1 && lost % 100 !== 11 ? 'пропадёт' : 'пропадут'} ${plural(lost, 'страница', 'страницы', 'страниц')}.`), ' В файле их нет, вернуть их будет нельзя.'),
+    reverted > 0 && h('p', { class: 'note' }, `На ${plural(reverted, 'странице', 'страницах', 'страницах')} пропадут правки, сделанные после этой копии.`),
+    h(
+      'p',
+      null,
+      `Файл сохранён ${when(backup.exportedAt)}, в нём ${plural(set.markers.length, 'маркер', 'маркера', 'маркеров')}, ${plural(books.length, 'книга', 'книги', 'книг')}, ${plural(pages.length, 'страница', 'страницы', 'страниц')}. Набор и библиотека в приложении заменятся данными из файла.`,
+    ),
+  ];
 }
 
 /* ---------- Справка ---------- */

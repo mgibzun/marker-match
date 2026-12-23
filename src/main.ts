@@ -9,7 +9,7 @@ import { checkScreen } from './features/match/check.ts';
 import { draftScreen } from './features/match/result.ts';
 import { matchScreen } from './features/match/start.ts';
 import { settingsScreen } from './features/settings/settings.ts';
-import { installDefaultSet } from './storage/backup.ts';
+import { installDefaultSet } from './storage/ready.ts';
 
 try {
   await installDefaultSet();

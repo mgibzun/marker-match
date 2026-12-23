@@ -2,7 +2,7 @@
 import { isDemo } from '../app/demo.ts';
 import { cardOneLayout } from './card-one.ts';
 import { now } from './types.ts';
-import type { Book, Draft, MarkerSet, PageResult } from './types.ts';
+import type { Book, Draft, MarkerSet, PageResult, ReadyMemory } from './types.ts';
 
 /** Демонстрация живёт в своей базе и не трогает настоящие данные. */
 const DB_NAME = isDemo ? 'marker-match-demo' : 'marker-match';
@@ -12,6 +12,7 @@ type StoreName = (typeof STORES)[number];
 
 const MAIN_SET = 'main';
 const DRAFT = 'draft';
+const READY = 'ready';
 
 let opened: Promise<IDBDatabase> | null = null;
 
@@ -79,17 +80,27 @@ export async function loadSet(): Promise<MarkerSet> {
 /** Сохранить набор после правки пользователя. */
 export async function saveSet(set: MarkerSet): Promise<void> {
   const { bundled: _, ...rest } = set;
-  await putSet({ ...rest, updatedAt: now() });
+  await transact(['sets'], 'readwrite', (store) => store('sets').put({ ...rest, updatedAt: now() }));
   void navigator.storage?.persist?.().catch(() => false);
 }
 
-async function putSet(set: MarkerSet): Promise<void> {
-  await transact(['sets'], 'readwrite', (store) => store('sets').put(set));
+/** Поставить набор целиком, как есть: готовый с сайта или из файла. Библиотеку не трогает. */
+export async function installSet(set: MarkerSet, ready: ReadyMemory): Promise<void> {
+  await transact(['sets', 'kv'], 'readwrite', (store) => {
+    store('sets').put({ ...set, id: MAIN_SET });
+    store('kv').put(ready, READY);
+  });
 }
 
-/** Поставить набор, который пришёл вместе с сайтом (ТЗ FR-23). */
-export async function installBundledSet(set: MarkerSet, stamp: string): Promise<void> {
-  await putSet({ ...set, id: MAIN_SET, bundled: stamp });
+/* ---------- Готовый набор с сайта: см. ready.ts ---------- */
+
+export async function loadReady(): Promise<ReadyMemory> {
+  const saved = await transact<ReadyMemory | undefined>(['kv'], 'readonly', (store) => store('kv').get(READY));
+  return saved ?? { marks: [] };
+}
+
+export async function saveReady(ready: ReadyMemory): Promise<void> {
+  await transact(['kv'], 'readwrite', (store) => void store('kv').put(ready, READY));
 }
 
 /* ---------- Библиотека ---------- */
@@ -145,10 +156,11 @@ export async function saveDraft(draft: Draft | null): Promise<void> {
 
 /* ---------- Замена всех данных (импорт) ---------- */
 
-export async function replaceAll(data: { set: MarkerSet; books: Book[]; pages: PageResult[] }): Promise<void> {
+export async function replaceAll(data: { set: MarkerSet; books: Book[]; pages: PageResult[] }, ready: ReadyMemory): Promise<void> {
   await transact([...STORES], 'readwrite', (store) => {
     for (const name of STORES) store(name).clear();
-    store('sets').put({ ...data.set, id: MAIN_SET, bundled: undefined });
+    store('sets').put({ ...data.set, id: MAIN_SET });
+    store('kv').put(ready, READY);
     for (const book of data.books) store('books').put(book);
     for (const page of data.pages) store('pages').put(page);
   });

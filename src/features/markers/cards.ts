@@ -1,17 +1,14 @@
 /** Действия с карточками образцов без экрана: раскладка, сомнительные номера, перенос цветов в набор. */
 import type { CardCellRecognition } from '../../ai/index.ts';
 import type { QualityFlag } from '../../core/index.ts';
-import { CARD_ONE_ID, DEFAULT_COLS, DEFAULT_ROWS } from '../../storage/card-one.ts';
+import { CARD_ONE_ID, DEFAULT_COLS, DEFAULT_ROWS, nextCardTitle } from '../../storage/card-one.ts';
 import { newId, now, NUMBER_MAX, NUMBER_MIN } from '../../storage/types.ts';
 import type { CardLayout, CellColor, MarkerSet, StoredMarker } from '../../storage/types.ts';
 
 export function newCard(set: MarkerSet): CardLayout {
-  const taken = new Set(set.cards.map(({ title }) => title));
-  let n = 1;
-  while (taken.has(`Карточка ${n}`)) n++;
   return {
     id: newId(),
-    title: `Карточка ${n}`,
+    title: nextCardTitle(set.cards),
     rows: DEFAULT_ROWS,
     cols: DEFAULT_COLS,
     cells: new Array<null>(DEFAULT_ROWS * DEFAULT_COLS).fill(null),

@@ -3,6 +3,7 @@ import { go, refresh } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import type { Lab } from '../../core/index.ts';
 import { loadSet, saveSet } from '../../storage/db.ts';
+import { readyNumbers } from '../../storage/ready.ts';
 import { SET_SIZE } from '../../storage/types.ts';
 import type { CardLayout, MarkerSet, StoredMarker } from '../../storage/types.ts';
 import { fill, h } from '../../ui/dom.ts';
@@ -10,6 +11,7 @@ import { icon } from '../../ui/icons.ts';
 import { ask, sheet } from '../../ui/sheet.ts';
 import { css, inkOn, plural, qualityNotes, when } from '../../ui/words.ts';
 import { firstNumbers, leftOut } from './cards.ts';
+import { readyOffer } from './ready-offer.ts';
 
 type Order = 'number' | 'color';
 let order: Order = 'number';
@@ -17,6 +19,7 @@ let order: Order = 'number';
 export async function markersScreen(): Promise<Screen> {
   const set = await loadSet();
   const count = set.markers.length;
+  const { offer, link } = readyOffer(set);
   return {
     title: 'Набор',
     tab: 'markers',
@@ -27,6 +30,7 @@ export async function markersScreen(): Promise<Screen> {
         h('p', null, h('strong', null, count), ` из ${SET_SIZE} маркеров измерено`),
         h('div', { class: 'bar' }, h('div', { style: { width: `${Math.min(100, (100 * count) / SET_SIZE)}%` } })),
       ),
+      offer,
       count === 0 && h('p', { class: 'lead' }, 'Сфотографируйте свои раскрашенные карточки, по одной. Цвета маркеров приложение возьмёт прямо с них.'),
       count === 0 && isLooseSafari() && h('p', { class: 'note' }, 'Сначала добавьте приложение на экран «Домой»: кнопка «Поделиться», затем «На экран „Домой“». Там данные хранятся отдельно и надёжнее, чем во вкладке Safari.'),
       h(
@@ -37,6 +41,7 @@ export async function markersScreen(): Promise<Screen> {
         h('button', { class: 'button', type: 'button', on: { click: () => go('/markers/shoot/new') } }, icon('plus'), 'Добавить карточку'),
       ),
       count > 0 && markersTable(set),
+      link,
     ],
   };
 }
@@ -149,10 +154,11 @@ function hueStep([, a, b]: Lab): number {
 
 async function showMarker(marker: StoredMarker, set: MarkerSet): Promise<void> {
   const card = set.cards.find(({ id }) => id === marker.source?.cardId);
+  const from = (await readyNumbers(set)).has(marker.number) ? 'Из готового набора' : (card?.title ?? 'Измерен отдельно');
   const answer = await sheet<'measure' | 'remove'>({ title: `Маркер ${marker.number}` }, (close) => [
     h('div', { class: 'big-swatch', style: { background: css(marker.rgb) } }),
     marker.name && h('p', null, marker.name),
-    h('p', { class: 'hint' }, `${card ? card.title : 'Измерен отдельно'}, ${when(marker.measuredAt)}`),
+    h('p', { class: 'hint' }, `${from}, ${when(marker.measuredAt)}`),
     qualityNotes([{ name: String(marker.number), flags: marker.quality ?? [] }]).map((note) => h('p', { class: 'note' }, note)),
     h(
       'div',

@@ -11,6 +11,13 @@ const CELLS: (number | null)[] = [
   Array.from({ length: 48 }, (_, i) => 112 + i),
 ].flat();
 
+/** Свободное название для ещё одной карточки. */
+export function nextCardTitle(cards: readonly CardLayout[]): string {
+  let n = 1;
+  while (cards.some(({ title }) => title === `Карточка ${n}`)) n++;
+  return `Карточка ${n}`;
+}
+
 export const cardOneLayout = (): CardLayout => ({
   id: CARD_ONE_ID,
   title: 'Карточка 1',

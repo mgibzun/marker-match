@@ -70,7 +70,7 @@ export interface Question {
 
 export async function ask(question: Question): Promise<boolean> {
   const answer = await sheet<boolean>({ title: question.title }, (close) => [
-    question.text ? h('p', null, question.text) : null,
+    typeof question.text === 'string' ? h('p', null, question.text) : question.text,
     h(
       'div',
       { class: 'stack' },

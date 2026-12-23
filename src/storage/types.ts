@@ -51,6 +51,14 @@ export interface MarkerSet {
   bundled?: string;
 }
 
+/** Что устройство помнит о готовом наборе с сайта. В резервную копию не попадает. */
+export interface ReadyMemory {
+  /** Метка версии, о которой человек уже решил: загрузил её или отложил. */
+  settled?: string;
+  /** Подписи маркеров и карточек, взятых из готового набора: по ним видно, что измерил сам человек. */
+  marks: string[];
+}
+
 export interface LegendItem {
   symbol: string;
   lab: Lab;

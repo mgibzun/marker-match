@@ -3,7 +3,7 @@
  * Тот же формат у набора, который поставляется с сайтом: public/data/marker-set.json.
  */
 import type { Lab, QualityFlag, Rgb } from '../core/index.ts';
-import { installBundledSet, listBooks, listPages, loadSet, replaceAll } from './db.ts';
+import { installSet, listBooks, listPages, loadReady, loadSet, replaceAll } from './db.ts';
 import { now } from './types.ts';
 import type { Book, CardLayout, CellColor, LegendItem, MarkerSet, PageResult, StoredMarker, StoredPick } from './types.ts';
 
@@ -33,7 +33,32 @@ export async function makeBackup(part: 'all' | 'set'): Promise<Backup> {
   };
 }
 
-export const restoreBackup = (backup: Backup): Promise<void> => replaceAll(backup);
+/** В файле только набор: книг и страниц в нём нет, поэтому библиотеку он не меняет. */
+export const isSetOnly = ({ books, pages }: Backup): boolean => !books.length && !pages.length;
+
+export async function restoreBackup(backup: Backup): Promise<void> {
+  // Набор стал другим, поэтому прежнее «не сейчас» о готовом наборе больше не действует.
+  const ready = { marks: (await loadReady()).marks };
+  if (isSetOnly(backup)) await installSet(backup.set, ready);
+  else await replaceAll(backup, ready);
+}
+
+export interface LibraryLoss {
+  /** Страниц, которых в файле нет: они пропадут. */
+  lost: number;
+  /** Страниц, которые после этой копии менялись: они вернутся к прежнему виду. */
+  reverted: number;
+}
+
+/** Что случится с сохранёнными страницами, если заменить библиотеку данными из файла. */
+export async function libraryLoss(backup: Backup): Promise<LibraryLoss> {
+  const inFile = new Map(backup.pages.map((item) => [item.id, item.updatedAt]));
+  const saved = await listPages();
+  return {
+    lost: saved.filter(({ id }) => !inFile.has(id)).length,
+    reverted: saved.filter(({ id, updatedAt }) => updatedAt > (inFile.get(id) ?? updatedAt)).length,
+  };
+}
 
 /* ---------- Разбор файла: берём только то, что понимаем ---------- */
 
@@ -181,26 +206,4 @@ export function parseBackup(source: string): Backup {
     books,
     pages: list(raw.pages, 'страницы').map(page).filter((item) => known.has(item.bookId)),
   };
-}
-
-/* ---------- Набор, который поставляется вместе с сайтом ---------- */
-
-/**
- * Первый запуск получает готовый набор из data/marker-set.json, если он есть.
- * Новый файл на сайте заменяет прежний, только пока пользователь сам ничего не измерял и не менял.
- */
-export async function installDefaultSet(): Promise<void> {
-  const current = await loadSet();
-  if (current.markers.length > 0 && !current.bundled) return;
-  try {
-    const response = await fetch('./data/marker-set.json', { signal: AbortSignal.timeout(5000) });
-    if (!response.ok) return;
-    const backup = parseBackup(await response.text());
-    if (backup.set.markers.length > 0 && backup.exportedAt !== current.bundled) {
-      await installBundledSet(backup.set, backup.exportedAt);
-    }
-  } catch (error) {
-    // Нет сети или файл с ошибкой: приложение работает и без готового набора.
-    console.warn('Готовый набор не загружен', error);
-  }
 }

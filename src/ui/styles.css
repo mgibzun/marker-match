@@ -1000,6 +1000,12 @@ dialog::backdrop {
 .summary strong {
   font-size: 17px;
 }
+.summary .stack {
+  margin-top: 8px;
+}
+.ready:empty {
+  display: none;
+}
 .cell-picture {
   display: flex;
   justify-content: center;
