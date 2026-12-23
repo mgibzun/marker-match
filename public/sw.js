@@ -49,7 +49,14 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      const key = request.mode === 'navigate' ? './index.html' : request;
+      let key = request;
+      if (request.mode === 'navigate') {
+        // Справка — отдельная страница, любой другой адрес открывает приложение.
+        const path = request.url.slice(self.registration.scope.length).replace(/[?#].*$/, '');
+        // Без черты в конце стили и картинки справки искались бы не в той папке.
+        if (path === 'guide') return Response.redirect('./guide/');
+        key = path.startsWith('guide/') ? './guide/index.html' : './index.html';
+      }
       return (await cache.match(key, { ignoreSearch: true })) ?? fetch(request);
     })(),
   );

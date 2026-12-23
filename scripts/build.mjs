@@ -68,7 +68,12 @@ const hash = createHash('sha256').update(page).update(worker);
 for (const path of [...outputs.keys()].sort()) hash.update(path).update(outputs.get(path));
 const version = hash.digest('hex').slice(0, 12);
 
-outputs.set('index.html', page.replace('name="app-version" content="dev"', `name="app-version" content="${version}"`));
+const stamp = (html) => html.replace('name="app-version" content="dev"', `name="app-version" content="${version}"`);
+outputs.set('index.html', stamp(page));
+// Другие страницы сайта (guide/index.html) тоже включают работу без интернета: им нужна та же версия.
+for (const [path, body] of outputs) {
+  if (path !== 'index.html' && path.endsWith('.html')) outputs.set(path, stamp(body.toString('utf8')));
+}
 const files = [...outputs.keys()].sort();
 outputs.set('sw.js', worker.replace("'__VERSION__'", `'${version}'`).replace("['__FILES__']", JSON.stringify(files)));
 // GitHub Pages: не обрабатывать сайт движком Jekyll.

@@ -1,0 +1,330 @@
+/* Справка. Цвета и форма кнопок — как в приложении (src/ui/styles.css). */
+:root {
+  --bg: #faf6f0;
+  --card: #ffffff;
+  --ink: #2b2520;
+  --muted: #6f655b;
+  --line: #e6ddd1;
+  --accent: #2f6f62;
+  --accent-soft: #e4efec;
+  --note: #fbf0d9;
+  --note-ink: #6a4a12;
+  --radius: 14px;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: calc(72px + env(safe-area-inset-top));
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  overflow-wrap: break-word;
+}
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+dl,
+dd,
+figure {
+  margin: 0;
+  padding: 0;
+}
+h1 {
+  font-size: 26px;
+  line-height: 1.2;
+}
+h2 {
+  font-size: 22px;
+  line-height: 1.25;
+}
+h3 {
+  font-size: 18px;
+  line-height: 1.3;
+}
+a {
+  color: var(--accent);
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #f0e8dc;
+  font: 0.88em/1.4 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: #f0e8dc;
+}
+pre code {
+  padding: 0;
+  background: none;
+  overflow-wrap: normal;
+}
+
+/* ---------- Каркас ---------- */
+
+.top {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.top a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 620px;
+  min-height: 52px;
+  margin: 0 auto;
+  padding: 0 16px 0 10px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.top svg {
+  width: 24px;
+  height: 24px;
+}
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 20px max(16px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+section,
+.intro {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.hint {
+  color: var(--muted);
+  font-size: 15px;
+}
+main ul,
+main ol {
+  padding-left: 22px;
+}
+li + li {
+  margin-top: 8px;
+}
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 50px;
+  padding: 10px 16px;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+/* ---------- Оглавление ---------- */
+
+.contents {
+  padding: 6px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.contents ol {
+  padding: 0;
+  list-style: none;
+}
+.contents li {
+  margin: 0;
+}
+.contents li + li {
+  border-top: 1px solid var(--line);
+}
+.contents a {
+  display: flex;
+  align-items: center;
+  min-height: 46px;
+  padding: 6px 0;
+  text-decoration: none;
+}
+
+/* ---------- Плашки ---------- */
+
+.note,
+.tip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  font-size: 16px;
+}
+.note {
+  background: var(--note);
+  color: var(--note-ink);
+}
+.tip {
+  background: var(--accent-soft);
+}
+.tag {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 99px;
+  background: var(--note);
+  color: var(--note-ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---------- Шаги ---------- */
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+}
+.step h3 {
+  display: flex;
+  gap: 10px;
+}
+.step h3 > span {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: -2px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 15px;
+}
+dl {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+dt {
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+}
+dl ol {
+  padding-left: 22px;
+}
+figure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+figure img {
+  display: block;
+  width: 100%;
+  max-width: 290px;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+figcaption {
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* ---------- Схемы съёмки ---------- */
+
+.shots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px 12px;
+}
+.shots figure {
+  align-items: stretch;
+  gap: 6px;
+}
+.shots svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+.shots figcaption {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.35;
+  text-align: left;
+}
+.shots b {
+  display: block;
+}
+.good b {
+  color: var(--accent);
+}
+.bad b {
+  color: #a5382a;
+}
+
+/* ---------- Списки «слово — пояснение» и вопросы ---------- */
+
+.pairs {
+  gap: 0;
+  border-top: 1px solid var(--line);
+}
+.pairs > div {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.pairs dt {
+  color: var(--ink);
+  font-size: 17px;
+}
+.pairs dd + dd {
+  margin-top: 8px;
+}
+details {
+  border-bottom: 1px solid var(--line);
+}
+details:first-of-type {
+  border-top: 1px solid var(--line);
+}
+summary {
+  padding: 13px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+details > :not(summary) {
+  margin-bottom: 14px;
+}

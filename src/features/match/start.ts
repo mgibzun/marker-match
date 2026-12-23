@@ -4,6 +4,7 @@ import { go } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import { loadDraft, loadSet } from '../../storage/db.ts';
 import { h } from '../../ui/dom.ts';
+import { guideLink } from '../../ui/guide-link.ts';
 import { icon } from '../../ui/icons.ts';
 import { plural, when } from '../../ui/words.ts';
 import { photoButtons, shootingTips } from '../photo/pick.ts';
@@ -27,6 +28,7 @@ export async function matchScreen(): Promise<Screen> {
           'Приложение подбирает цвета по вашим раскрашенным карточкам-образцам. Сфотографируйте хотя бы одну карточку, и можно начинать.',
         ),
         h('button', { class: 'button primary big', type: 'button', on: { click: () => go('/markers') } }, 'Добавить маркеры'),
+        guideLink(),
       ),
     };
   }
@@ -58,6 +60,7 @@ export async function matchScreen(): Promise<Screen> {
           ),
         ),
       shootingTips('Полоска занимает почти весь кадр, остальная страница не нужна'),
+      guideLink(),
     ],
   };
 }

@@ -9,6 +9,7 @@ import type { Backup } from '../../storage/backup.ts';
 import { loadKey, loadSettings, saveKey, saveSettings } from '../../storage/settings.ts';
 import type { Settings } from '../../storage/settings.ts';
 import { fill, h } from '../../ui/dom.ts';
+import { guideLink } from '../../ui/guide-link.ts';
 import { ask, busy, oops, toast } from '../../ui/sheet.ts';
 import { plural, when } from '../../ui/words.ts';
 
@@ -19,7 +20,7 @@ const MODELS: { id: string; label: string }[] = [
 ];
 
 export function settingsScreen(): Screen {
-  return { title: 'Настройки', tab: 'settings', body: [keySection(), dataSection(), helpSection()] };
+  return { title: 'Настройки', tab: 'settings', body: [guideLink(), keySection(), dataSection(), helpSection()] };
 }
 
 /* ---------- Ключ и модель ---------- */

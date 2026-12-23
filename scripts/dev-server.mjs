@@ -1,7 +1,7 @@
 /**
  * Сервер для разработки: node scripts/dev-server.mjs [порт]
  * Отдаёт исходники как есть, у .ts снимает типы на лету. Ничего не кэширует.
- * Наружу видны только index.html, src/, public/ (в корне) и samples/ (для ?demo=1).
+ * Наружу видны только index.html, src/, public/ (в корне, у папок — их index.html) и samples/ (для ?demo=1).
  * Остальное, в том числе .env.local, недоступно: сервер виден в локальной сети.
  */
 import { readFile, stat } from 'node:fs/promises';
@@ -34,6 +34,8 @@ function locate(pathname) {
   if (parts.length === 0) return join(root, 'index.html');
   if (parts[0] === 'index.html' && parts.length === 1) return join(root, 'index.html');
   if (parts[0] === 'src' || parts[0] === 'samples') return join(root, ...parts);
+  // Адрес папки, например /guide/, открывает её index.html, как на GitHub Pages.
+  if (pathname.endsWith('/')) parts.push('index.html');
   return join(root, 'public', ...parts);
 }
 
