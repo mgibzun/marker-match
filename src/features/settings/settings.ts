@@ -198,7 +198,7 @@ async function aboutEverything(backup: Backup): Promise<Child> {
     h(
       'p',
       null,
-      `Файл сохранён ${when(backup.exportedAt)}, в нём ${plural(set.markers.length, 'маркер', 'маркера', 'маркеров')}, ${plural(books.length, 'книга', 'книги', 'книг')}, ${plural(pages.length, 'страница', 'страницы', 'страниц')}. Набор и библиотека в приложении заменятся данными из файла.`,
+      `Файл сохранён ${when(backup.exportedAt)}, в нём ${plural(set.markers.length, 'маркер', 'маркера', 'маркеров')}, ${plural(books.length, 'книга', 'книги', 'книг')}, ${plural(pages.length, 'страница', 'страницы', 'страниц')}. Набор и библиотека в приложении заменятся данными из файла. Начатый, но не сохранённый подбор страницы тоже пропадёт.`,
     ),
   ];
 }
