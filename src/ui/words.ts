@@ -37,8 +37,15 @@ export function qualityNotes(items: { name: string; flags: readonly QualityFlag[
     const hits = items.filter((item) => item.flags.includes(flag as QualityFlag)).length;
     if (hits > 0 && hits >= items.length / 5) notes.push(advice);
   }
-  const uneven = items.filter((item) => item.flags.includes('uneven')).map((item) => item.name);
-  if (uneven.length > items.length / 3) notes.push('На многих цветах блики или неровная краска. Попробуйте снять чуть под другим углом.');
+  const glare = items.filter((item) => item.flags.includes('glare')).map((item) => item.name);
+  if (glare.length) {
+    notes.push(
+      `${items.length > 1 ? `Блик: ${glare.join(', ')}.` : 'На краске блик.'} Цвет получился светлее настоящего, маркер может подобраться не тот. Лучше переснять без прямого света.`,
+    );
+  }
+  const uneven = items.filter((item) => item.flags.includes('uneven') && !item.flags.includes('glare')).map((item) => item.name);
+  if (uneven.length && items.length === 1) notes.push('Цвет неровный: мог попасть блик или соседняя краска. Лучше измерить ещё раз.');
+  else if (uneven.length > items.length / 3) notes.push('На многих цветах блики или неровная краска. Попробуйте снять чуть под другим углом.');
   else if (uneven.length) notes.push(`Блик или неровный цвет: ${uneven.join(', ')}. Проверьте, что там всё верно.`);
   return notes;
 }

@@ -1,11 +1,11 @@
 /** Раскрашенные карточки: измерение, деление образцов на закрашенные, пустые и сомнительные, сравнение двух снимков. */
 import { statSync } from 'node:fs';
-import { gridHomography } from '../src/core/card.ts';
+import { gridHomography, outlineInk } from '../src/core/card.ts';
 import { LINEAR_LUT } from '../src/core/color.ts';
 import type { LinearRgb } from '../src/core/color.ts';
 import { rectQuad } from '../src/core/geometry.ts';
 import { deltaE2000, measureCard, refineCardGrid } from '../src/core/index.ts';
-import type { CardGrid, Lab, Measurement, RasterImage } from '../src/core/index.ts';
+import type { CardGrid, Lab, Measurement, QualityFlag, RasterImage } from '../src/core/index.ts';
 import { normalizedLabs, sampleZone } from '../src/core/measure.ts';
 import { leastSquares, median, quantile } from '../src/core/stats.ts';
 import { cardOf, loadPhoto, num, path } from './real-common.ts';
@@ -30,7 +30,7 @@ export interface Sample {
   note?: string;
   /** ΔE2000 цвета зоны от бумаги. */
   fromPaper: number;
-  /** Светлота печатного контура ячейки: чёрный у пустой, бледный под краской. */
+  /** Чернил в печатном контуре ячейки: у пустой от 1,5, под бледной краской меньше. */
   outline: number;
 }
 
@@ -44,61 +44,30 @@ export interface Card {
   samples: Sample[];
 }
 
-/* ---------- Пустой или закрашенный ---------- */
+/* ---------- Пустой или закрашенный: решает ядро, здесь только пояснения для отчёта ---------- */
 
 const PAPER: Lab = [100, 0, 0];
-/** Пустые образцы отстоят от бумаги на 0,5–1,8 ΔE, самая бледная краска (259 Soft Pink) — на 3,2. */
-const EMPTY_DELTA = 2.5;
-/** Контур пустых ячеек — L 27–60, под самой бледной краской — от 81. */
-const EMPTY_OUTLINE = 66;
 /** Десятая часть пустой ячейки дальше от бумаги, чем это: в ней следы краски. */
 const TRACES_DELTA = 3;
 /** Разброс внутри зоны, при котором цвет ещё годен, но заметны блики или просветы. */
 const NOTED_SPREAD = 2.4;
 
-const relative = (image: RasterImage, h: Parameters<typeof rectQuad>[0], white: LinearRgb, box: [number, number, number, number]): Lab[] =>
-  normalizedLabs(sampleZone(image, rectQuad(h, ...box)), white);
-
-/** Медиана самых тёмных точек поперёк контура в 36 местах по периметру. */
-function outlineLightness(image: RasterImage, grid: CardGrid, cell: number, white: LinearRgb): number {
+function describe(image: RasterImage, grid: CardGrid, cell: number, measured: Measurement): Pick<Sample, 'status' | 'note' | 'fromPaper' | 'outline'> {
   const h = gridHomography(grid);
   if (!h) throw new Error('вырожденная сетка');
   const [u, v] = [cell % grid.cols, Math.floor(cell / grid.cols)];
-  const darkest = (box: [number, number, number, number]): number => Math.min(...relative(image, h, white, box).map(([l]) => l));
-  const found: number[] = [];
-  for (let k = -5; k <= 5; k++) {
-    const x = u + 0.05 * k;
-    found.push(darkest([x - 0.02, v - 0.33, x + 0.02, v - 0.18]), darkest([x - 0.02, v + 0.18, x + 0.02, v + 0.29]));
-  }
-  for (let k = -3; k <= 3; k++) {
-    const y = v + 0.04 * k;
-    found.push(darkest([u - 0.5, y - 0.015, u - 0.38, y + 0.015]), darkest([u + 0.38, y - 0.015, u + 0.5, y + 0.015]));
-  }
-  return median(found);
-}
-
-function classify(image: RasterImage, grid: CardGrid, cell: number, measured: Measurement): Pick<Sample, 'status' | 'note' | 'fromPaper' | 'outline'> {
   const white = measured.white.map((level) => LINEAR_LUT[level]) as LinearRgb;
-  const fromPaper = deltaE2000(measured.lab, PAPER);
-  const outline = outlineLightness(image, grid, cell, white);
-  const paperLike = fromPaper < EMPTY_DELTA;
-  const base = { fromPaper, outline };
-  if (paperLike !== outline < EMPTY_OUTLINE && paperLike) {
-    return { ...base, status: 'doubt', note: 'цвет как у бумаги, но контур перекрыт: возможно, очень бледная краска' };
-  }
-  if (paperLike) {
-    const h = gridHomography(grid);
-    if (!h) throw new Error('вырожденная сетка');
-    const [u, v] = [cell % grid.cols, Math.floor(cell / grid.cols)];
-    const inner = relative(image, h, white, [u - 0.36, v - 0.17, u + 0.36, v + 0.17]).map((lab) => deltaE2000(lab, PAPER));
+  const base = { fromPaper: deltaE2000(measured.lab, PAPER), outline: outlineInk(image, h, u, v, white) };
+  const has = (flag: QualityFlag): boolean => measured.flags.includes(flag);
+  if (has('unpainted')) {
+    const inner = normalizedLabs(sampleZone(image, rectQuad(h, u - 0.36, v - 0.17, u + 0.36, v + 0.17)), white).map((lab) => deltaE2000(lab, PAPER));
     return { ...base, status: 'empty', note: quantile(inner, 0.9) > TRACES_DELTA ? 'пусто, видны слабые следы краски' : undefined };
   }
-  if (measured.flags.includes('uneven')) {
-    return { ...base, status: 'doubt', note: `блик: разброс цвета внутри образца ${num(measured.spread)} ΔE, настоящий цвет не виден` };
-  }
+  if (has('glare')) return { ...base, status: 'doubt', note: `блик: разброс цвета внутри образца ${num(measured.spread)} ΔE, настоящий цвет не виден` };
+  if (has('uneven')) return { ...base, status: 'doubt', note: `неровный цвет, разброс ${num(measured.spread)} ΔE: зона задела чужой цвет` };
   const notes = [
     measured.spread >= NOTED_SPREAD ? `неровный слой или мелкие блики, разброс ${num(measured.spread)} ΔE` : '',
-    measured.flags.includes('white-clipped') ? 'бумага рядом пересвечена' : '',
+    has('white-clipped') ? 'бумага рядом пересвечена' : '',
   ].filter(Boolean);
   return { ...base, status: 'painted', note: notes.join('; ') || undefined };
 }
@@ -125,12 +94,14 @@ export async function loadCards(): Promise<Card[]> {
       name: cell.name ?? '',
       cell: i,
       measured: measured[i],
-      ...classify(image, seen.grid, i, measured[i]),
+      ...describe(image, seen.grid, i, measured[i]),
     }));
     return { id, title, photo, image, grid: seen.grid, shotAt: new Date(statSync(path(`input/cards/${photo}.jpg`)).mtimeMs).toISOString(), samples };
   });
   for (const { sample, lift } of compareShots(cards[0]).pairs) {
     if (sample.status !== 'painted' || Math.abs(lift) < VEIL_LIFT) continue;
+    // По одному снимку ядро такой блик не видит, поэтому флаг ставится здесь.
+    sample.measured.flags.push('glare');
     sample.status = 'doubt';
     sample.note = `ровный блик: на ${num(lift, 0)} L светлее, чем должно быть, судя по снимку без солнца`;
   }

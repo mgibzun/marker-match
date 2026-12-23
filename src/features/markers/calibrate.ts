@@ -19,10 +19,25 @@ import { engine } from '../photo/engine.ts';
 import type { Photo } from '../photo/load.ts';
 import { photoButtons, shootingTips } from '../photo/pick.ts';
 import { findCard } from '../photo/recognize.ts';
-import { agreement, applyCard, firstNumbers, isBuiltIn, newCard, putCard, removeCard, renumberCard, resizeCard } from './cards.ts';
+import {
+  agreement,
+  applyCard,
+  fillNumbers,
+  firstNumbers,
+  isBuiltIn,
+  leftOut,
+  newCard,
+  putCard,
+  removeCard,
+  renumberCard,
+  repeats,
+  resizeCard,
+  skipReason,
+} from './cards.ts';
+import type { Review } from './cards.ts';
 import { numbersBoard } from './numbers.ts';
 
-interface Work {
+interface Work extends Review {
   photo: Photo;
   card: CardLayout;
   /** Почему сетку придётся показать руками. */
@@ -32,8 +47,8 @@ interface Work {
   cells: Measurement[] | null;
   /** false — привязать сетку к краске не вышло. */
   snapped: boolean;
-  unsure: Set<number>;
-  checked: Set<number>;
+  /** Что человек решил сам: ячейка → пропустить ли её. Решение переживает новое измерение. */
+  decided: Map<number, boolean>;
 }
 
 let work: Work | null = null;
@@ -64,7 +79,7 @@ export async function shootScreen([id]: string[]): Promise<Screen | string> {
         sample: { url: DEMO_CARD, label: 'Взять образец карточки' },
         onPhoto: (photo) => openCard(photo, card),
       }),
-      shootingTips('Карточка должна попасть в кадр целиком, вместе с подписями под образцами'),
+      shootingTips('Карточка занимает почти весь кадр, видны все образцы и подписи под ними'),
     ],
   };
 }
@@ -78,6 +93,12 @@ async function openCard(photo: Photo, chosen: CardLayout): Promise<void> {
     if (!answer) return;
     ({ card, unsure } = answer);
   }
+  // В прошлый раз эти образцы не попали в набор, и номера у них могли остаться непроверенными.
+  const missed = leftOut(card, await loadSet());
+  if (value && card.confirmed) {
+    card = fillNumbers(card, missed, value.cells);
+    unsure = new Set(value.cells.flatMap((cell, i) => (cell.unsure && missed.has(i) && cell.number === card.cells[i] ? [i] : [])));
+  }
   work = {
     photo,
     card,
@@ -87,7 +108,9 @@ async function openCard(photo: Photo, chosen: CardLayout): Promise<void> {
     snapped: true,
     unsure,
     // У проверенной карточки сомневаться не в чем, даже в пустых ячейках.
-    checked: new Set(card.confirmed ? card.cells.keys() : []),
+    checked: new Set(card.confirmed ? [...card.cells.keys()].filter((i) => !missed.has(i)) : []),
+    skipped: new Set(),
+    decided: new Map(),
   };
   if (value) {
     // Прочитанные номера стоят денег и времени: сразу записываем их, чтобы не потерять.
@@ -162,6 +185,7 @@ async function locate(snap: boolean): Promise<boolean> {
       state.corners = grid.corners;
       state.cells = cells;
       state.card.colors = cells.map(({ lab, rgb, flags }) => ({ lab, rgb, flags }));
+      state.skipped = new Set(cells.flatMap(({ flags }, i) => ((state.decided.get(i) ?? skipReason(flags) !== null) ? [i] : [])));
     });
     return true;
   } catch (error) {
@@ -221,6 +245,7 @@ export function zonesScreen(): Screen | string {
   const resize = (rows: number, cols: number): void => {
     state.card = resizeCard(state.card, rows, cols);
     state.unsure.clear();
+    state.decided.clear();
     if (manual) view.redraw();
     else void locate(false).then(render);
   };
@@ -317,29 +342,47 @@ export async function numbersScreen(): Promise<Screen | string> {
     set,
     unsure: state.unsure,
     checked: state.checked,
+    skipped: state.skipped,
     crop: (cell) => cropCell(state, cell),
     onChange: () => void keepLayout(),
+    onSkip: (cell, skip) => state.decided.set(cell, skip),
   });
   const place = (i: number): string => `ряд ${Math.floor(i / card.cols) + 1}, место ${(i % card.cols) + 1}`;
-  const notes = qualityNotes((state.cells ?? []).map(({ flags }, i) => ({ name: String(card.cells[i] ?? place(i)), flags })));
+  // О пропущенных образцах уже сказано в сводке над сеткой.
+  const notes = qualityNotes(
+    (state.cells ?? []).flatMap(({ flags }, i) => (state.skipped.has(i) ? [] : [{ name: String(card.cells[i] ?? place(i)), flags }])),
+  );
 
   const save = async (): Promise<void> => {
-    if (!(await settleDoubts(board.doubts(), card, (cells) => board.edit(cells)))) return;
+    if (!(await settleDoubts(board.doubts(), card, state.skipped, (cells) => board.edit(cells)))) return;
+    const count = card.cells.filter((number, i) => number !== null && !state.skipped.has(i)).length;
+    if (!count) {
+      toast('Записывать пока нечего: нет ни одного закрашенного образца с номером');
+      return;
+    }
     const fresh = await loadSet();
     const before = fresh.cards.find(({ id }) => id === card.id);
     if (before?.measuredAt) {
+      const keeps = fresh.markers.some(({ number }) => state.skipped.has(card.cells.indexOf(number)));
       const replace = await ask({
         title: 'Заменить прежние цвета?',
-        text: `«${card.title}» уже измерена: ${when(before.measuredAt)}. Новые цвета встанут на место прежних.`,
+        text: `«${card.title}» уже измерена: ${when(before.measuredAt)}. Новые цвета встанут на место прежних${keeps ? ', а у пропущенных образцов останутся прежние' : ''}.`,
         yes: 'Заменить',
       });
       if (!replace) return;
     }
     try {
-      const done: CardLayout = { ...card, confirmed: true, measuredAt: now() };
-      await saveSet(applyCard(fresh, done));
+      // Номер пропущенного образца никто не проверял: если он прочитан неуверенно, спросим при следующей съёмке.
+      const guess = (i: number): boolean => state.skipped.has(i) && state.unsure.has(i);
+      const done: CardLayout = {
+        ...card,
+        cells: card.cells.map((number, i) => (guess(i) ? null : number)),
+        names: card.names?.map((name, i) => (guess(i) ? null : name)),
+        confirmed: true,
+        measuredAt: now(),
+      };
+      await saveSet(applyCard(fresh, done, state.skipped));
       work = null;
-      const count = done.cells.filter((number) => number !== null).length;
       toast(`${done.title} сохранена: ${plural(count, 'маркер', 'маркера', 'маркеров')}`);
       go('/markers', { replace: true });
     } catch (error) {
@@ -358,10 +401,15 @@ export async function numbersScreen(): Promise<Screen | string> {
 }
 
 /** Перед записью: повторы нужно исправить, остальное можно оставить как есть. true — можно записывать. */
-async function settleDoubts(left: Map<number, string>, card: CardLayout, edit: (cells: number[]) => Promise<void>): Promise<boolean> {
+async function settleDoubts(
+  left: Map<number, string>,
+  card: CardLayout,
+  skipped: ReadonlySet<number>,
+  edit: (cells: number[]) => Promise<void>,
+): Promise<boolean> {
   if (!left.size) return true;
   const cells = [...left.keys()];
-  const twice = cells.filter((i) => card.cells[i] !== null && card.cells.indexOf(card.cells[i]) !== card.cells.lastIndexOf(card.cells[i]));
+  const twice = repeats(card, skipped);
   if (twice.length) {
     await ask({
       title: 'Один номер стоит дважды',
@@ -392,21 +440,23 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
   if (!saved) return '/markers';
   if (!saved.colors) return `/markers/shoot/${id}`;
   const card: CardLayout = { ...saved, cells: [...saved.cells], names: saved.names && [...saved.names] };
+  const skipped = leftOut(saved, set);
   const footer = h('div', { class: 'stack' });
   const board = numbersBoard({
     card,
     set,
     unsure: new Set(),
     checked: new Set(card.cells.keys()),
+    skipped,
     crop: null,
-    onChange: () => fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void save() } }, 'Сохранить номера')),
+    onChange: () => fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void save() } }, 'Сохранить изменения')),
   });
   const save = async (): Promise<void> => {
-    if (!(await settleDoubts(board.doubts(), card, (cells) => board.edit(cells)))) return;
+    if (!(await settleDoubts(board.doubts(), card, skipped, (cells) => board.edit(cells)))) return;
     try {
-      await saveSet(renumberCard(await loadSet(), card));
+      await saveSet(renumberCard(await loadSet(), card, skipped));
       fill(footer);
-      toast('Номера сохранены');
+      toast('Изменения сохранены');
     } catch (error) {
       oops('Не получилось сохранить.', error);
     }

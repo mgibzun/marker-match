@@ -65,7 +65,7 @@ const rgb = (value: unknown): Rgb => triple(value, 'цвет').map((v) => Math.m
 function only<T extends string>(value: unknown, known: readonly T[]): T[] {
   return Array.isArray(value) ? known.filter((item) => value.includes(item)) : [];
 }
-const FLAGS: readonly QualityFlag[] = ['white-clipped', 'white-dark', 'white-cast', 'uneven'];
+const FLAGS: readonly QualityFlag[] = ['white-clipped', 'white-dark', 'white-cast', 'uneven', 'glare', 'unpainted'];
 
 function marker(value: unknown): StoredMarker {
   const raw = object(value, 'маркер');

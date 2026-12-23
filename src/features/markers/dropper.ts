@@ -53,9 +53,16 @@ export async function dropperScreen([param]: string[]): Promise<Screen | string>
       fill(
         panel,
         h('h2', null, 'Поставьте кружок на краску'),
-        h('p', { class: 'hint' }, 'Весь кружок должен лежать внутри цвета. Если образец мелкий, приблизьте фото.'),
+        // Предупреждения первыми: под плашкой их закрыла бы нижняя кнопка.
+        found.flags.includes('unpainted') && h('p', { class: 'note' }, 'Здесь похоже на чистую бумагу. Поставьте кружок на краску. Если это очень светлый маркер, цвет можно записать.'),
+        found.flags.includes('glare') &&
+          h('p', { class: 'note' }, 'Здесь блик, и цвет получается светлее настоящего. Сдвиньте кружок туда, где блика нет, или переснимите без прямого света.'),
+        // Блик ядро отмечает и как неровный цвет: о нём уже сказано.
+        qualityNotes([{ name: String(number), flags: found.flags.includes('glare') ? found.flags.filter((flag) => flag !== 'glare' && flag !== 'uneven') : found.flags }]).map(
+          (note) => h('p', { class: 'note' }, note),
+        ),
         h('div', { class: 'big-swatch', style: { background: css(found.rgb) } }),
-        qualityNotes([{ name: String(number), flags: found.flags }]).map((note) => h('p', { class: 'note' }, note)),
+        h('p', { class: 'hint' }, 'Весь кружок должен лежать внутри цвета. Если образец мелкий, приблизьте фото.'),
       );
       fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void save() } }, `Записать цвет маркера ${number}`));
     };
@@ -94,7 +101,7 @@ export async function dropperScreen([param]: string[]): Promise<Screen | string>
       sample: { url: DEMO_CARD, label: 'Взять образец карточки' },
       onPhoto: open,
     }),
-    shootingTips('Мазок должен быть ровным и хорошо просохшим'),
+    shootingTips('Мазок ровный и хорошо просохший'),
   );
   return {
     title: `Маркер ${number}`,

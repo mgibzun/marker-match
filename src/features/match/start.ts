@@ -57,7 +57,7 @@ export async function matchScreen(): Promise<Screen> {
             icon('next'),
           ),
         ),
-      shootingTips('Снимайте крупно только полоску, чтобы она заняла почти весь кадр'),
+      shootingTips('Полоска занимает почти весь кадр, остальная страница не нужна'),
     ],
   };
 }

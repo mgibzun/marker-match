@@ -3,8 +3,8 @@ import { linearToLab, luminance } from './color.ts';
 import type { LinearRgb } from './color.ts';
 import { applyHomography, fitHomography, inside, isConvex, midpoint, rectQuad, sampleLinear } from './geometry.ts';
 import type { Homography } from './geometry.ts';
-import { buildMeasurement, combineSides, normalizedLabs, paperColor, sampleZone, whiteFlags } from './measure.ts';
-import { clamp, median, smoothScattered, sortedQuantile, tukeyWeights } from './stats.ts';
+import { buildMeasurement, combineSides, hasGlare, isPaperLike, normalizedLabs, paperColor, sampleZone, whiteFlags } from './measure.ts';
+import { clamp, median, quantile, smoothScattered, sortedQuantile, tukeyWeights } from './stats.ts';
 import type { CardGrid, CardGridRefinement, CardMeasurement, Point, Quad, RasterImage } from './types.ts';
 
 /** Зона измерения в долях шага сетки: ширина и высота. */
@@ -17,6 +17,11 @@ const PAPER_BAND_HALF_WIDTH = 0.5;
 /** Радиус сглаживания локального белого в шагах сетки и шум, ниже которого отклонение не выброс. */
 const WHITE_SMOOTH_RADIUS = 2.6;
 const WHITE_NOISE = 0.01;
+/**
+ * Чернил в печатном контуре больше — его не закрашивали. На реальных карточках у пустых образцов
+ * 1,5–2,6, под самыми бледными красками до 1,15, одинаково при шаге сетки от 42 до 120 пикселей.
+ */
+const BARE_OUTLINE = 1.3;
 
 /** Координаты сетки (столбец, строка) → фото. Для одной строки или столбца шаг берётся квадратным. */
 export function gridHomography(grid: CardGrid): Homography | null {
@@ -74,7 +79,11 @@ export function measureCard(image: RasterImage, grid: CardGrid): CardMeasurement
     const own = raw[i];
     // Сглаживание может спрятать местный блик, поэтому пересвет проверяется и до него.
     const clipped = own && whiteFlags(own).includes('white-clipped') ? (['white-clipped'] as const) : [];
-    return buildMeasurement(normalizedLabs(sampleZone(image, zone), white), white, zone, clipped);
+    const cell = buildMeasurement(normalizedLabs(sampleZone(image, zone), white), white, zone, clipped);
+    // Бледная краска от бумаги почти не отличается, но печатный контур она перекрывает.
+    if (isPaperLike(cell.lab) && outlineInk(image, h, u, v, white) > BARE_OUTLINE) cell.flags.push('unpainted');
+    else if (hasGlare(image, cell, white)) cell.flags.push('glare');
+    return cell;
   });
   return { grid, cells };
 }
@@ -91,6 +100,33 @@ function cellPaper(image: RasterImage, h: Homography, u: number, v: number): Lin
   const above = rectQuad(h, u - w, v - PAPER_BAND_OUTER, u + w, v - PAPER_BAND_INNER);
   const below = rectQuad(h, u - w, v + PAPER_BAND_INNER, u + w, v + PAPER_BAND_OUTER);
   return combineSides(paperColor(sampleZone(image, above)), paperColor(sampleZone(image, below)));
+}
+
+/**
+ * Сколько чернил видно в печатном контуре ячейки: площадь провала яркости поперёк линии в сотых
+ * долях шага сетки, медиана по 36 местам периметра. От размытия линия светлеет, но шире, и площадь
+ * не меняется, поэтому мера годится для фото любого размера.
+ */
+export function outlineInk(image: RasterImage, h: Homography, u: number, v: number, white: LinearRgb): number {
+  const paper = luminance(...white);
+  const across = (u0: number, v0: number, u1: number, v1: number): number => {
+    const pixels = sampleZone(image, rectQuad(h, u0, v0, u1, v1));
+    const levels = Array.from({ length: pixels.length / 3 }, (_, i) => luminance(pixels[3 * i], pixels[3 * i + 1], pixels[3 * i + 2]) / paper);
+    if (!levels.length) return 0;
+    const base = quantile(levels, 0.75);
+    const lost = levels.reduce((sum, level) => sum + Math.max(0, base - level), 0) / levels.length;
+    return 100 * lost * Math.max(u1 - u0, v1 - v0);
+  };
+  const found: number[] = [];
+  for (let k = -5; k <= 5; k++) {
+    const x = u + 0.05 * k;
+    found.push(across(x - 0.02, v - 0.33, x + 0.02, v - 0.18), across(x - 0.02, v + 0.18, x + 0.02, v + 0.29));
+  }
+  for (let k = -3; k <= 3; k++) {
+    const y = v + 0.04 * k;
+    found.push(across(u - 0.5, y - 0.015, u - 0.38, y + 0.015), across(u + 0.38, y - 0.015, u + 0.5, y + 0.015));
+  }
+  return median(found);
 }
 
 /** Сглаживание белого по соседям. Залитая краской или закрытая ячейка получает белый от соседей. */

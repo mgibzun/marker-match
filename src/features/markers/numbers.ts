@@ -3,19 +3,20 @@ import type { Rgb } from '../../core/index.ts';
 import type { CardLayout, MarkerSet } from '../../storage/types.ts';
 import { fill, h } from '../../ui/dom.ts';
 import { icon } from '../../ui/icons.ts';
-import { sheet } from '../../ui/sheet.ts';
+import { sheet, toast } from '../../ui/sheet.ts';
 import { css, inkOn, plural } from '../../ui/words.ts';
-import { doubts } from './cards.ts';
+import { doubts, skipReason } from './cards.ts';
+import type { Review, SkipReason } from './cards.ts';
 
-export interface BoardOptions {
+export interface BoardOptions extends Review {
   card: CardLayout;
   set: MarkerSet;
-  unsure: Set<number>;
-  checked: Set<number>;
-  /** Вырезка с фото: образец с подписью под ним. null — фото нет. */
+  /** Вырезка с фото: образец с подписью под ним. null — фото нет, карточка уже сохранена. */
   crop: ((cell: number) => HTMLElement) | null;
-  /** Номера изменились. */
+  /** Номера или решения «добавить» изменились. */
   onChange: () => void;
+  /** Человек сам решил, брать ли образец в набор. */
+  onSkip?: (cell: number, skip: boolean) => void;
 }
 
 export interface Board {
@@ -27,25 +28,40 @@ export interface Board {
 }
 
 const WHITE: Rgb = [255, 255, 255];
+const CAPTIONS: Record<SkipReason, string> = { unpainted: 'не закрашен', glare: 'блик' };
 
 export function numbersBoard(options: BoardOptions): Board {
-  const { card, set, unsure, checked } = options;
+  const { card, set, unsure, checked, skipped } = options;
   const el = h('div', { class: 'board' });
-  const listDoubts = (): Map<number, string> => doubts(card, set, unsure, checked);
+  const listDoubts = (): Map<number, string> => doubts(card, set, options);
+  const reasonOf = (cell: number): SkipReason | null => skipReason(card.colors?.[cell]?.flags);
+  const active = (): number[] => [...card.cells.keys()].filter((i) => !skipped.has(i));
+  const where = (cell: number): string => `Ряд ${Math.floor(cell / card.cols) + 1}, место ${(cell % card.cols) + 1}`;
+  const picture = (cell: number): HTMLElement =>
+    options.crop ? options.crop(cell) : h('div', { class: 'cell-swatch', style: { background: css(card.colors?.[cell]?.rgb ?? WHITE) } });
+  const setSkipped = (cell: number, skip: boolean): void => {
+    if (skip) skipped.add(cell);
+    else skipped.delete(cell);
+    options.onSkip?.(cell, skip);
+    options.onChange();
+  };
 
   const render = (): void => {
     const open = listDoubts();
-    const empty = card.cells.filter((number) => number === null).length;
+    const taken = active();
+    const empty = taken.filter((i) => card.cells[i] === null).length;
+    const blank = taken.length > 0 && empty === taken.length;
     fill(
       el,
+      summary(taken.length - empty),
       open.size > 0
         ? h(
             'div',
             { class: 'note' },
-            empty === card.cells.length
+            blank
               ? 'Осталось ввести номера, которые напечатаны под образцами.'
-              : `Проверьте ${plural(open.size, 'номер', 'номера', 'номеров')}: они обведены.`,
-            h('button', { class: 'link', type: 'button', on: { click: () => void edit([...open.keys()]) } }, empty === card.cells.length ? 'Ввести номера' : 'Проверить по одному'),
+              : `Проверьте ${plural(open.size, 'номер', 'номера', 'номеров')}: ${open.size === 1 ? 'он обведён' : 'они обведены'}.`,
+            h('button', { class: 'link', type: 'button', on: { click: () => void edit([...open.keys()]) } }, blank ? 'Ввести номера' : 'Проверить по одному'),
           )
         : h(
             'p',
@@ -64,14 +80,15 @@ export function numbersBoard(options: BoardOptions): Board {
             card.cells.slice(row * card.cols, (row + 1) * card.cols).map((number, col) => {
               const cell = row * card.cols + col;
               const rgb = card.colors?.[cell]?.rgb ?? WHITE;
+              if (skipped.has(cell)) return skippedCell(cell, number, rgb);
               return h(
                 'button',
                 {
                   type: 'button',
                   class: open.has(cell) ? 'cell doubt' : 'cell',
                   style: { background: css(rgb), color: inkOn(rgb) },
-                  'aria-label': `Ряд ${row + 1}, место ${col + 1}: ${number ?? 'без номера'}${open.has(cell) ? '. Проверьте' : ''}`,
-                  on: { click: () => void edit(card.cells.map((_, i) => i), cell) },
+                  'aria-label': `${where(cell)}: ${number ?? 'без номера'}${open.has(cell) ? '. Проверьте' : ''}`,
+                  on: { click: () => void edit(active(), cell) },
                 },
                 number ?? '?',
               );
@@ -82,11 +99,86 @@ export function numbersBoard(options: BoardOptions): Board {
     );
   };
 
-  async function edit(cells: number[], start = cells[0]): Promise<void> {
+  /** Что попадёт в набор, а что нет и почему. */
+  function summary(count: number): HTMLElement | false {
+    const out = { unpainted: 0, glare: 0 };
+    for (const cell of skipped) out[reasonOf(cell) ?? 'glare']++;
+    const numbers = new Set<number | null>(set.markers.map(({ number }) => number));
+    // Неуверенно прочитанный номер мог совпасть с чужим маркером.
+    const known = [...skipped].filter((i) => numbers.has(card.cells[i]) && !unsure.has(i)).length;
+    const samples = (n: number): string => plural(n, 'образец', 'образца', 'образцов');
+    if (!options.crop && !skipped.size) return false;
+    return h(
+      'div',
+      { class: 'summary' },
+      options.crop && h('p', null, h('strong', null, `Запишем в набор: ${plural(count, 'маркер', 'маркера', 'маркеров')}`)),
+      out.unpainted === card.cells.length
+        ? h('p', null, 'Все рамки стоят на чистой бумаге. Вернитесь на шаг назад и поправьте точки.')
+        : out.unpainted > 0 && h('p', null, `Не закрашено: ${samples(out.unpainted)}. Когда закрасите, снимите карточку ещё раз.`),
+      out.glare > 0 && h('p', null, `С бликом: ${samples(out.glare)}. Переснимите без прямого света.`),
+      known > 0 && h('p', null, `Из них уже есть в наборе: ${known}. Их прежние цвета останутся.`),
+      skipped.size > 0 && h('p', { class: 'hint' }, 'Если такой образец всё-таки нужен, нажмите на него.'),
+    );
+  }
+
+  function skippedCell(cell: number, number: number | null, rgb: Rgb): HTMLElement {
+    const reason = reasonOf(cell) ?? 'glare';
+    // Цвет под бликом неверный, поэтому показываем его бледным.
+    const pale = rgb.map((v) => Math.round(255 - (255 - v) * 0.3)) as Rgb;
+    return h(
+      'button',
+      {
+        type: 'button',
+        class: 'cell off',
+        style: { background: reason === 'glare' ? css(pale) : 'transparent' },
+        'aria-label': `${where(cell)}: ${number ?? 'без номера'}, ${CAPTIONS[reason]}, в набор не попадёт`,
+        on: { click: () => void offer(cell, reason) },
+      },
+      number,
+      h('small', null, CAPTIONS[reason]),
+    );
+  }
+
+  /** Пропущенный образец можно всё-таки добавить: очень светлый маркер похож на бумагу. */
+  async function offer(cell: number, reason: SkipReason): Promise<void> {
+    const number = card.cells[cell];
+    const stay = 'Не добавлять';
+    const add = await sheet<boolean>({ title: reason === 'glare' ? 'На образце блик' : 'Образец не закрашен' }, (close) => [
+      h('p', { class: 'hint' }, `${where(cell)}${number === null ? '' : `, номер ${number}`}`),
+      h('div', { class: 'cell-picture' }, picture(cell)),
+      h(
+        'p',
+        null,
+        reason === 'glare'
+          ? 'От краски отразился свет, и цвет получился светлее настоящего. Лучше переснять карточку без прямого света.'
+          : 'Здесь похоже на чистую бумагу. Если это очень светлый маркер, добавьте его.',
+      ),
+      h(
+        'div',
+        { class: 'stack' },
+        reason === 'glare' && h('button', { class: 'button primary', type: 'button', on: { click: () => close(false) } }, stay),
+        h(
+          'button',
+          { class: reason === 'glare' ? 'button' : 'button primary', type: 'button', on: { click: () => close(true) } },
+          reason === 'glare' ? 'Всё равно добавить' : 'Это светлый маркер, добавить',
+        ),
+        reason === 'unpainted' && h('button', { class: 'button', type: 'button', on: { click: () => close(false) } }, stay),
+      ),
+    ]);
+    if (!add) return;
+    setSkipped(cell, false);
+    render();
+    if (number === null) await edit([cell]);
+    else toast(`Маркер ${number} попадёт в набор`);
+  }
+
+  async function edit(list: number[], start = list[0]): Promise<void> {
+    if (!list.length) return;
+    const cells = [...list];
     let place = Math.max(0, cells.indexOf(start));
     await sheet<void>({ title: 'Номер под образцом', place: 'top' }, (close) => {
-      const where = h('p', { class: 'hint' });
-      const picture = h('div', { class: 'cell-picture' });
+      const caption = h('p', { class: 'hint' });
+      const sample = h('div', { class: 'cell-picture' });
       const reason = h('p', { class: 'problem', role: 'status' });
       const input = h('input', {
         type: 'text',
@@ -100,6 +192,7 @@ export function numbersBoard(options: BoardOptions): Board {
       });
       const back = h('button', { class: 'button', type: 'button', on: { click: () => move(-1) } }, icon('back'), 'Назад');
       const next = h('button', { class: 'button primary', type: 'submit' }, 'Дальше');
+      const skip = h('button', { class: 'link', type: 'button', on: { click: leaveOut } }, 'Не добавлять в набор');
       const series = h('button', { class: 'button', type: 'button', on: { click: fillRow } });
 
       const cell = (): number => cells[place];
@@ -115,9 +208,9 @@ export function numbersBoard(options: BoardOptions): Board {
 
       function show(): void {
         const at = cell();
-        where.textContent = `Ряд ${Math.floor(at / card.cols) + 1}, место ${(at % card.cols) + 1}`;
-        const rgb = card.colors?.[at]?.rgb ?? WHITE;
-        fill(picture, options.crop ? options.crop(at) : h('div', { class: 'cell-swatch', style: { background: css(rgb) } }));
+        caption.textContent = where(at);
+        fill(sample, picture(at));
+        skip.hidden = reasonOf(at) === null;
         input.value = String(card.cells[at] ?? '');
         reason.textContent = listDoubts().get(at) ?? '';
         back.disabled = place === 0;
@@ -141,6 +234,13 @@ export function numbersBoard(options: BoardOptions): Board {
       function move(step: number): void {
         accept();
         place += step;
+        if (place >= cells.length) close();
+        else show();
+        render();
+      }
+      function leaveOut(): void {
+        setSkipped(cell(), true);
+        cells.splice(place, 1);
         if (place >= cells.length) close();
         else show();
         render();
@@ -185,8 +285,8 @@ export function numbersBoard(options: BoardOptions): Board {
             },
           },
         },
-        where,
-        picture,
+        caption,
+        sample,
         input,
         reason,
         h('div', { class: 'pair-buttons' }, back, next),
@@ -205,6 +305,7 @@ export function numbersBoard(options: BoardOptions): Board {
           },
           'Номера не видно, пропустить',
         ),
+        skip,
       );
     });
     render();

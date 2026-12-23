@@ -1,8 +1,9 @@
 /** Действия с карточками образцов без экрана: раскладка, сомнительные номера, перенос цветов в набор. */
 import type { CardCellRecognition } from '../../ai/index.ts';
+import type { QualityFlag } from '../../core/index.ts';
 import { CARD_ONE_ID, DEFAULT_COLS, DEFAULT_ROWS } from '../../storage/card-one.ts';
-import { newId, NUMBER_MAX, NUMBER_MIN } from '../../storage/types.ts';
-import type { CardLayout, MarkerSet, StoredMarker } from '../../storage/types.ts';
+import { newId, now, NUMBER_MAX, NUMBER_MIN } from '../../storage/types.ts';
+import type { CardLayout, CellColor, MarkerSet, StoredMarker } from '../../storage/types.ts';
 
 export function newCard(set: MarkerSet): CardLayout {
   const taken = new Set(set.cards.map(({ title }) => title));
@@ -28,6 +29,30 @@ export function resizeCard(card: CardLayout, rows: number, cols: number): CardLa
   return { ...card, rows, cols, cells: move(card.cells), names: card.names && move(card.names), colors: undefined };
 }
 
+/* ---------- Образцы, которые не стоит брать в набор ---------- */
+
+/** Почему образец по умолчанию не попадает в набор: вместо краски бумага или цвет испорчен бликом. */
+export type SkipReason = 'unpainted' | 'glare';
+
+export const skipReason = (flags: readonly QualityFlag[] = []): SkipReason | null =>
+  flags.includes('unpainted') ? 'unpainted' : flags.includes('glare') ? 'glare' : null;
+
+/** Образцы сохранённой карточки, которые так и не попали в набор: их нужно закрасить или переснять. */
+export function leftOut(card: CardLayout, set: MarkerSet): Set<number> {
+  const known = new Set<number | null>(set.markers.map(({ number }) => number));
+  return new Set((card.colors ?? []).flatMap(({ flags }, i) => (skipReason(flags) && !known.has(card.cells[i]) ? [i] : [])));
+}
+
+/** Дописать прочитанные номера туда, где их не хватает: пока образец не закрашен, номера у него не спрашивают. */
+export function fillNumbers(card: CardLayout, places: ReadonlySet<number>, seen: readonly CardCellRecognition[]): CardLayout {
+  const wanted = (i: number): boolean => places.has(i) && card.cells[i] === null;
+  return {
+    ...card,
+    cells: card.cells.map((number, i) => (wanted(i) ? (seen[i]?.number ?? null) : number)),
+    names: card.cells.map((_, i) => (wanted(i) ? seen[i]?.name : card.names?.[i]) ?? null),
+  };
+}
+
 /** Доля совпавших номеров среди тех, что известны и там, и там. Разные сетки — 0. */
 export function agreement(card: CardLayout, rows: number, cols: number, cells: readonly CardCellRecognition[]): number {
   if (card.rows !== rows || card.cols !== cols) return 0;
@@ -35,11 +60,26 @@ export function agreement(card: CardLayout, rows: number, cols: number, cells: r
   return both.length < cells.length / 4 ? 0 : both.filter(Boolean).length / both.length;
 }
 
-/** Какие ячейки стоит проверить и почему. checked — уже просмотренные человеком. */
-export function doubts(card: CardLayout, set: MarkerSet, unsure: ReadonlySet<number>, checked: ReadonlySet<number>): Map<number, string> {
+/** Ячейки, чей номер встречается ещё раз среди тех, что идут в набор. */
+export const repeats = ({ cells }: CardLayout, skipped: ReadonlySet<number>): number[] =>
+  [...cells.keys()].filter((i) => cells[i] !== null && !skipped.has(i) && cells.some((other, k) => k !== i && !skipped.has(k) && other === cells[i]));
+
+export interface Review {
+  /** Номера, которые модель прочитала неуверенно. */
+  unsure: Set<number>;
+  /** Уже просмотренные человеком. */
+  checked: Set<number>;
+  /** Не идут в набор, поэтому и номер у них не важен. */
+  skipped: Set<number>;
+}
+
+/** Какие ячейки стоит проверить и почему. */
+export function doubts(card: CardLayout, set: MarkerSet, { unsure, checked, skipped }: Review): Map<number, string> {
   const result = new Map<number, string>();
+  const twice = new Set(repeats(card, skipped));
   card.cells.forEach((number, i) => {
-    if (number !== null && card.cells.some((other, k) => k !== i && other === number)) {
+    if (skipped.has(i)) return;
+    if (twice.has(i)) {
       result.set(i, 'Такой номер стоит на карточке дважды');
       return;
     }
@@ -56,27 +96,72 @@ export function doubts(card: CardLayout, set: MarkerSet, unsure: ReadonlySet<num
   return result;
 }
 
-/** Записать снятую карточку в набор: прежние цвета этой карточки заменяются новыми. */
-export const applyCard = (set: MarkerSet, card: CardLayout): MarkerSet => writeCells(set, card, null);
+/** Маркеры, чей цвет снят с этой карточки: ячейка → маркер. */
+const takenFrom = (set: MarkerSet, id: string): Map<number, StoredMarker> =>
+  new Map(set.markers.flatMap((marker) => (marker.source?.cardId === id ? [[marker.source.cell, marker] as const] : [])));
 
-/** Записать исправленные номера. Маркеры, чьи номера не менялись, остаются как были: их могли измерить отдельно или убрать. */
-export function renumberCard(set: MarkerSet, card: CardLayout): MarkerSet {
-  const before = set.cards.find(({ id }) => id === card.id);
-  return writeCells(set, card, new Set([...card.cells.keys()].filter((i) => card.cells[i] !== before?.cells[i])));
+/**
+ * Записать снятую карточку в набор: прежние цвета этой карточки заменяются новыми.
+ * У пропущенных образцов (skipped) остаётся цвет прошлой съёмки, если он был.
+ */
+export function applyCard(set: MarkerSet, card: CardLayout, skipped: ReadonlySet<number> = new Set()): MarkerSet {
+  const before = takenFrom(set, card.id);
+  const kept = (cell: number): StoredMarker | undefined => (skipped.has(cell) ? before.get(cell) : undefined);
+  const colors = card.colors?.map((color, i): CellColor => {
+    const old = kept(i);
+    return old ? { lab: old.lab, rgb: old.rgb, flags: old.quality ?? [] } : color;
+  });
+  const all = [...card.cells.keys()];
+  return writeCells(
+    set,
+    { ...card, colors },
+    new Set(all),
+    all.filter((i) => !skipped.has(i) || kept(i)),
+    (cell) => kept(cell)?.measuredAt,
+  );
 }
 
-/** cells — какие ячейки переписать, null — все. Если тот же номер измерен позже где-то ещё, остаётся более поздний цвет. */
-function writeCells(set: MarkerSet, card: CardLayout, cells: ReadonlySet<number> | null): MarkerSet {
+/**
+ * Записать исправленные номера и решения «добавить» или «не добавлять» у сохранённой карточки.
+ * Остальные маркеры остаются как были: их могли измерить отдельно или убрать.
+ */
+export function renumberCard(set: MarkerSet, card: CardLayout, skipped: ReadonlySet<number> = new Set()): MarkerSet {
+  const saved = set.cards.find(({ id }) => id === card.id);
+  const out = saved ? leftOut(saved, set) : new Set<number>();
+  const before = takenFrom(set, card.id);
+  const changed = [...card.cells.keys()].filter((i) => card.cells[i] !== saved?.cells[i] || skipped.has(i) !== out.has(i));
+  return writeCells(
+    set,
+    card,
+    new Set(changed),
+    changed.filter((i) => !skipped.has(i)),
+    (cell) => before.get(cell)?.measuredAt,
+  );
+}
+
+/**
+ * Убрать из набора маркеры ячеек clear и записать заново ячейки write.
+ * Если тот же номер измерен позже где-то ещё, остаётся более поздний цвет.
+ */
+function writeCells(
+  set: MarkerSet,
+  card: CardLayout,
+  clear: ReadonlySet<number>,
+  write: readonly number[],
+  /** Когда снят цвет ячейки, если не вместе со всей карточкой. */
+  takenAt: (cell: number) => string | undefined,
+): MarkerSet {
   const known = new Map(set.markers.map((marker) => [marker.number, marker]));
-  const outdated = ({ source }: StoredMarker): boolean => source?.cardId === card.id && (cells?.has(source.cell) ?? true);
+  const outdated = ({ source }: StoredMarker): boolean => source?.cardId === card.id && clear.has(source.cell);
   const markers = new Map(set.markers.filter((marker) => !outdated(marker)).map((marker) => [marker.number, marker]));
-  const measuredAt = card.measuredAt ?? new Date().toISOString();
-  card.cells.forEach((number, cell) => {
-    const color = card.colors?.[cell];
-    if (number === null || !color || !(cells?.has(cell) ?? true)) return;
+  const shotAt = card.measuredAt ?? now();
+  for (const cell of write) {
+    const [number, color] = [card.cells[cell], card.colors?.[cell]];
+    if (number === null || !color) continue;
+    const measuredAt = takenAt(cell) ?? shotAt;
     const rival = markers.get(number);
-    if (rival && rival.measuredAt > measuredAt) return;
-    const marker: StoredMarker = {
+    if (rival && rival.measuredAt > measuredAt) continue;
+    markers.set(number, {
       number,
       name: card.names?.[cell] ?? known.get(number)?.name,
       lab: color.lab,
@@ -85,9 +170,8 @@ function writeCells(set: MarkerSet, card: CardLayout, cells: ReadonlySet<number>
       measuredAt,
       source: { cardId: card.id, cell },
       quality: color.flags,
-    };
-    markers.set(number, marker);
-  });
+    });
+  }
   return { ...putCard(set, card), markers: [...markers.values()].sort((a, b) => a.number - b.number) };
 }
 

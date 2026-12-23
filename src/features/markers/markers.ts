@@ -9,7 +9,7 @@ import { fill, h } from '../../ui/dom.ts';
 import { icon } from '../../ui/icons.ts';
 import { ask, sheet } from '../../ui/sheet.ts';
 import { css, inkOn, plural, qualityNotes, when } from '../../ui/words.ts';
-import { firstNumbers } from './cards.ts';
+import { firstNumbers, leftOut } from './cards.ts';
 
 type Order = 'number' | 'color';
 let order: Order = 'number';
@@ -33,7 +33,7 @@ export async function markersScreen(): Promise<Screen> {
         'section',
         { class: 'block' },
         h('h2', null, 'Карточки с образцами'),
-        h('ul', { class: 'cards' }, set.cards.map(cardLink)),
+        h('ul', { class: 'cards' }, set.cards.map((card) => cardLink(card, set))),
         h('button', { class: 'button', type: 'button', on: { click: () => go('/markers/shoot/new') } }, icon('plus'), 'Добавить карточку'),
       ),
       count > 0 && markersTable(set),
@@ -44,10 +44,12 @@ export async function markersScreen(): Promise<Screen> {
 /** iPhone, страница открыта в браузере, а не с домашнего экрана: у значка будет своё отдельное хранилище. */
 const isLooseSafari = (): boolean => (navigator as { standalone?: boolean }).standalone === false;
 
-function cardLink(card: CardLayout): HTMLElement {
-  const known = card.cells.filter((number) => number !== null).length;
+function cardLink(card: CardLayout, set: MarkerSet): HTMLElement {
+  const numbers = new Set<number | null>(set.markers.map(({ number }) => number));
+  const known = card.cells.filter((number) => numbers.has(number)).length;
+  const missed = leftOut(card, set).size;
   const state = card.measuredAt
-    ? `${plural(known, 'маркер', 'маркера', 'маркеров')}, ${when(card.measuredAt)}`
+    ? `${plural(known, 'маркер', 'маркера', 'маркеров')}, ${when(card.measuredAt)}${missed ? `. Не хватает: ${missed}` : ''}`
     : `Цвета ещё не сняты. Первый ряд: ${firstNumbers(card)}…`;
   return h(
     'li',

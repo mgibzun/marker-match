@@ -5,6 +5,7 @@ import { distance, inside, midpoint, quadHomography, rectQuad, sampleLinear, sub
 import {
   backgroundPixels,
   buildMeasurement,
+  hasGlare,
   medianLab,
   paperColor,
   sampleZone,
@@ -1065,7 +1066,10 @@ function measureSquare(image: RasterImage, quad: Quad, sides: PaperSides): Legen
     (v) => white(near + v * (1 - 2 * near)),
     (u, v) => Math.min(u, v, 1 - u, 1 - v) < 0.12,
   );
-  return buildMeasurement(backgroundPixels(labs, rim.length ? medianLab(rim) : null), white(0.5), zone);
+  const measured = buildMeasurement(backgroundPixels(labs, rim.length ? medianLab(rim) : null), white(0.5), zone);
+  // Значок внутри квадрата не отличить от пятна блика, поэтому верим только одному: печать не бывает ярче бумаги.
+  if (hasGlare(image, { ...measured, flags: [] }, white(0.5))) measured.flags.push('glare');
+  return measured;
 }
 
 /** Полоска не найдена: рамка делится поровну на count. Без count возвращать нечего. */

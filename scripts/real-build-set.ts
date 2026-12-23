@@ -73,10 +73,10 @@ writeFileSync(SET_FILE, source);
 
 const place = ({ cell }: Sample): string => `ряд ${Math.floor(cell / 12) + 1}, место ${(cell % 12) + 1}`;
 const table = (rows: typeof all): string =>
-  `<table><tr><th>№</th><th>Название</th><th>Где</th><th>Цвет</th><th>Отличие от бумаги, ΔE</th><th>Контур, L</th><th>Замечание</th></tr>${rows
+  `<table><tr><th>№</th><th>Название</th><th>Где</th><th>Цвет</th><th>Отличие от бумаги, ΔE</th><th>Чернил в контуре</th><th>Замечание</th></tr>${rows
     .map(
       ({ card, sample }) =>
-        `<tr><td><b>${sample.number}</b></td><td>${escape(sample.name)}</td><td>${card.title}, ${place(sample)}</td><td><span class="chip" style="background:${css(sample.measured.rgb)};color:${ink(sample.measured.lab)}">${sample.measured.lab.map((v) => num(v, 0)).join(' / ')}</span></td><td>${num(sample.fromPaper)}</td><td>${num(sample.outline, 0)}</td><td>${sample.note ?? ''}</td></tr>`,
+        `<tr><td><b>${sample.number}</b></td><td>${escape(sample.name)}</td><td>${card.title}, ${place(sample)}</td><td><span class="chip" style="background:${css(sample.measured.rgb)};color:${ink(sample.measured.lab)}">${sample.measured.lab.map((v) => num(v, 0)).join(' / ')}</span></td><td>${num(sample.fromPaper)}</td><td>${num(sample.outline)}</td><td>${sample.note ?? ''}</td></tr>`,
     )
     .join('')}</table>`;
 

@@ -972,6 +972,34 @@ dialog::backdrop {
   outline: 3px dashed #c9871a;
   outline-offset: -1px;
 }
+.cell.off {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed #a89c8e;
+  box-shadow: none;
+  color: #4d453d;
+  font-size: 14px;
+  line-height: 1.1;
+}
+.cell.off small {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  font-size: 15px;
+}
+.summary strong {
+  font-size: 17px;
+}
 .cell-picture {
   display: flex;
   justify-content: center;
