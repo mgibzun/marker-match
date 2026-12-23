@@ -62,6 +62,9 @@ export function goBack(parent: string): void {
   else go(parent, { replace: true });
 }
 
+/** Экран, с которого пришли на текущий: для экранов, куда ведут несколько дорог. */
+export const cameFrom = (): string => trail[trail.length - 2] ?? '';
+
 /** Перерисовать текущий экран: данные изменились. */
 export const refresh = (): Promise<void> => show(true);
 

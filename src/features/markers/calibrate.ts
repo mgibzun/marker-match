@@ -346,6 +346,7 @@ export async function numbersScreen(): Promise<Screen | string> {
     crop: (cell) => cropCell(state, cell),
     onChange: () => void keepLayout(),
     onSkip: (cell, skip) => state.decided.set(cell, skip),
+    onMeasure: (number) => go(`/markers/dropper/${number}`),
   });
   const place = (i: number): string => `ряд ${Math.floor(i / card.cols) + 1}, место ${(i % card.cols) + 1}`;
   // О пропущенных образцах уже сказано в сводке над сеткой.
@@ -450,6 +451,7 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
     skipped,
     crop: null,
     onChange: () => fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void save() } }, 'Сохранить изменения')),
+    onMeasure: (number) => void measureAlone(number),
   });
   const save = async (): Promise<void> => {
     if (!(await settleDoubts(board.doubts(), card, skipped, (cells) => board.edit(cells)))) return;
@@ -460,6 +462,11 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
     } catch (error) {
       oops('Не получилось сохранить.', error);
     }
+  };
+  /** Уходим с экрана, поэтому сначала записываем правки. */
+  const measureAlone = async (number: number): Promise<void> => {
+    if (footer.hasChildNodes()) await save();
+    if (!footer.hasChildNodes()) go(`/markers/dropper/${number}`);
   };
   const removal = isBuiltIn(id) ? 'Стереть цвета карточки' : 'Удалить карточку';
   const remove = async (): Promise<void> => {

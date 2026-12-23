@@ -1,6 +1,6 @@
 /** Сетка номеров карточки поверх измеренных цветов и быстрый ввод номеров. */
 import type { Rgb } from '../../core/index.ts';
-import type { CardLayout, MarkerSet } from '../../storage/types.ts';
+import type { CardLayout, MarkerSet, StoredMarker } from '../../storage/types.ts';
 import { fill, h } from '../../ui/dom.ts';
 import { icon } from '../../ui/icons.ts';
 import { sheet, toast } from '../../ui/sheet.ts';
@@ -17,6 +17,8 @@ export interface BoardOptions extends Review {
   onChange: () => void;
   /** Человек сам решил, брать ли образец в набор. */
   onSkip?: (cell: number, skip: boolean) => void;
+  /** Снять цвет одного маркера отдельно: на образце блик. */
+  onMeasure: (number: number) => void;
 }
 
 export interface Board {
@@ -37,8 +39,12 @@ export function numbersBoard(options: BoardOptions): Board {
   const reasonOf = (cell: number): SkipReason | null => skipReason(card.colors?.[cell]?.flags);
   const active = (): number[] => [...card.cells.keys()].filter((i) => !skipped.has(i));
   const where = (cell: number): string => `Ряд ${Math.floor(cell / card.cols) + 1}, место ${(cell % card.cols) + 1}`;
+  /** Маркер из набора с тем же номером. Неуверенно прочитанный номер мог совпасть с чужим. */
+  const inSet = (cell: number): StoredMarker | undefined => (unsure.has(cell) ? undefined : set.markers.find(({ number }) => number === card.cells[cell]));
+  /** Цвет ячейки. Испорченный образец сохранённой карточки могли снять отдельно, тогда верный цвет в наборе. */
+  const shown = (cell: number): Rgb => (!options.crop && reasonOf(cell) && inSet(cell)?.rgb) || (card.colors?.[cell]?.rgb ?? WHITE);
   const picture = (cell: number): HTMLElement =>
-    options.crop ? options.crop(cell) : h('div', { class: 'cell-swatch', style: { background: css(card.colors?.[cell]?.rgb ?? WHITE) } });
+    options.crop ? options.crop(cell) : h('div', { class: 'cell-swatch', style: { background: css(shown(cell)) } });
   const setSkipped = (cell: number, skip: boolean): void => {
     if (skip) skipped.add(cell);
     else skipped.delete(cell);
@@ -79,7 +85,7 @@ export function numbersBoard(options: BoardOptions): Board {
             { class: 'board-row' },
             card.cells.slice(row * card.cols, (row + 1) * card.cols).map((number, col) => {
               const cell = row * card.cols + col;
-              const rgb = card.colors?.[cell]?.rgb ?? WHITE;
+              const rgb = shown(cell);
               if (skipped.has(cell)) return skippedCell(cell, number, rgb);
               return h(
                 'button',
@@ -103,9 +109,7 @@ export function numbersBoard(options: BoardOptions): Board {
   function summary(count: number): HTMLElement | false {
     const out = { unpainted: 0, glare: 0 };
     for (const cell of skipped) out[reasonOf(cell) ?? 'glare']++;
-    const numbers = new Set<number | null>(set.markers.map(({ number }) => number));
-    // Неуверенно прочитанный номер мог совпасть с чужим маркером.
-    const known = [...skipped].filter((i) => numbers.has(card.cells[i]) && !unsure.has(i)).length;
+    const known = [...skipped].filter(inSet).length;
     const samples = (n: number): string => plural(n, 'образец', 'образца', 'образцов');
     if (!options.crop && !skipped.size) return false;
     return h(
@@ -115,9 +119,9 @@ export function numbersBoard(options: BoardOptions): Board {
       out.unpainted === card.cells.length
         ? h('p', null, 'Все рамки стоят на чистой бумаге. Вернитесь на шаг назад и поправьте точки.')
         : out.unpainted > 0 && h('p', null, `Не закрашено: ${samples(out.unpainted)}. Когда закрасите, снимите карточку ещё раз.`),
-      out.glare > 0 && h('p', null, `С бликом: ${samples(out.glare)}. Переснимите без прямого света.`),
-      known > 0 && h('p', null, `Из них уже есть в наборе: ${known}. Их прежние цвета останутся.`),
-      skipped.size > 0 && h('p', { class: 'hint' }, 'Если такой образец всё-таки нужен, нажмите на него.'),
+      out.glare > 0 && h('p', null, `С бликом: ${samples(out.glare)}. Такой цвет обычно светлее настоящего.`),
+      known > 0 && h('p', null, `Из них уже есть в наборе: ${known}. Эти цвета останутся.`),
+      skipped.size > 0 && h('p', { class: 'hint' }, out.glare > 0 ? 'Нажмите на образец с бликом, чтобы снять его отдельно.' : 'Если такой образец всё-таки нужен, нажмите на него.'),
     );
   }
 
@@ -125,51 +129,63 @@ export function numbersBoard(options: BoardOptions): Board {
     const reason = reasonOf(cell) ?? 'glare';
     // Цвет под бликом неверный, поэтому показываем его бледным.
     const pale = rgb.map((v) => Math.round(255 - (255 - v) * 0.3)) as Rgb;
+    const known = inSet(cell);
+    const caption = known ? 'уже есть' : CAPTIONS[reason];
     return h(
       'button',
       {
         type: 'button',
         class: 'cell off',
-        style: { background: reason === 'glare' ? css(pale) : 'transparent' },
-        'aria-label': `${where(cell)}: ${number ?? 'без номера'}, ${CAPTIONS[reason]}, в набор не попадёт`,
+        style: known ? { background: css(known.rgb), color: inkOn(known.rgb) } : { background: reason === 'glare' ? css(pale) : 'transparent' },
+        'aria-label': `${where(cell)}: ${number ?? 'без номера'}, ${CAPTIONS[reason]}, ${known ? 'цвет уже есть в наборе' : 'в набор не попадёт'}`,
         on: { click: () => void offer(cell, reason) },
       },
       number,
-      h('small', null, CAPTIONS[reason]),
+      h('small', null, caption),
     );
   }
 
   /** Пропущенный образец можно всё-таки добавить: очень светлый маркер похож на бумагу. */
   async function offer(cell: number, reason: SkipReason): Promise<void> {
     const number = card.cells[cell];
-    const stay = 'Не добавлять';
-    const add = await sheet<boolean>({ title: reason === 'glare' ? 'На образце блик' : 'Образец не закрашен' }, (close) => [
+    const answer = await sheet<'add' | 'measure'>({ title: reason === 'glare' ? 'На образце блик' : 'Образец не закрашен' }, (close) => [
       h('p', { class: 'hint' }, `${where(cell)}${number === null ? '' : `, номер ${number}`}`),
       h('div', { class: 'cell-picture' }, picture(cell)),
       h(
         'p',
         null,
         reason === 'glare'
-          ? 'От краски отразился свет, и цвет получился светлее настоящего. Лучше переснять карточку без прямого света.'
+          ? 'Похоже, от краски отразился свет, и цвет получился светлее настоящего. Снимите этот образец отдельно, без прямого света. Если на фото он ровный и не блестит, добавьте его как есть.'
           : 'Здесь похоже на чистую бумагу. Если это очень светлый маркер, добавьте его.',
       ),
       h(
         'div',
         { class: 'stack' },
-        reason === 'glare' && h('button', { class: 'button primary', type: 'button', on: { click: () => close(false) } }, stay),
+        reason === 'glare' && h('button', { class: 'button primary', type: 'button', on: { click: () => close('measure') } }, icon('dropper'), 'Измерить отдельно'),
         h(
           'button',
-          { class: reason === 'glare' ? 'button' : 'button primary', type: 'button', on: { click: () => close(true) } },
+          { class: reason === 'glare' ? 'button' : 'button primary', type: 'button', on: { click: () => close('add') } },
           reason === 'glare' ? 'Всё равно добавить' : 'Это светлый маркер, добавить',
         ),
-        reason === 'unpainted' && h('button', { class: 'button', type: 'button', on: { click: () => close(false) } }, stay),
+        h('button', { class: 'button', type: 'button', on: { click: () => close() } }, 'Не добавлять'),
       ),
     ]);
-    if (!add) return;
+    if (answer === 'measure') await measure(cell);
+    if (answer !== 'add') return;
     setSkipped(cell, false);
     render();
     if (number === null) await edit([cell]);
     else toast(`Маркер ${number} попадёт в набор`);
+  }
+
+  async function measure(cell: number): Promise<void> {
+    if (card.cells[cell] === null) await edit([cell]);
+    const number = card.cells[cell];
+    if (number === null) return;
+    // Номер человек только что видел рядом с образцом.
+    unsure.delete(cell);
+    checked.add(cell);
+    options.onMeasure(number);
   }
 
   async function edit(list: number[], start = list[0]): Promise<void> {

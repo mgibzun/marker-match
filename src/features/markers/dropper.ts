@@ -1,6 +1,6 @@
 /** Пипетка: измерить цвет одного маркера по фото (ТЗ FR-5). */
 import { DEMO_CARD } from '../../app/demo.ts';
-import { goBack } from '../../app/router.ts';
+import { cameFrom, goBack } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import type { Measurement, Point } from '../../core/index.ts';
 import { loadSet, saveSet } from '../../storage/db.ts';
@@ -19,6 +19,8 @@ const RADIUS = 15;
 export async function dropperScreen([param]: string[]): Promise<Screen | string> {
   const number = Number(param);
   if (!Number.isInteger(number) || number <= 0) return '/markers';
+  // Из карточки сюда приходят за одним образцом и возвращаются к ней же: она может быть ещё не сохранена.
+  const parent = /^\/markers\/(numbers$|card\/)/.test(cameFrom()) ? cameFrom() : '/markers';
   const body = h('div', { class: 'column' });
   const footer = h('div', { class: 'stack' });
   let view: PhotoView | null = null;
@@ -30,11 +32,12 @@ export async function dropperScreen([param]: string[]): Promise<Screen | string>
     const { lab, rgb, flags } = result;
     const set = await loadSet();
     const old = set.markers.find((marker) => marker.number === number);
-    const marker = { number, name: old?.name, lab, rgb, enabled: old?.enabled ?? true, measuredAt: now(), quality: flags };
+    const name = old?.name ?? set.cards.map(({ cells, names }) => names?.[cells.indexOf(number)]).find(Boolean) ?? undefined;
+    const marker = { number, name, lab, rgb, enabled: old?.enabled ?? true, measuredAt: now(), quality: flags };
     try {
       await saveSet({ ...set, markers: [...set.markers.filter((item) => item !== old), marker].sort((a, b) => a.number - b.number) });
       toast(`Цвет маркера ${number} записан`);
-      goBack('/markers');
+      goBack(parent);
     } catch (error) {
       oops('Не получилось сохранить.', error);
     }
@@ -95,7 +98,7 @@ export async function dropperScreen([param]: string[]): Promise<Screen | string>
 
   fill(
     body,
-    h('p', { class: 'lead' }, 'Сфотографируйте мазок этого маркера на белой бумаге. Рядом с мазком должна быть видна чистая бумага.'),
+    h('p', { class: 'lead' }, 'Сфотографируйте крупно мазок этого маркера на белой бумаге или его образец на карточке. Рядом с краской должна быть видна чистая бумага.'),
     photoButtons({
       cameraLabel: 'Сфотографировать мазок',
       sample: { url: DEMO_CARD, label: 'Взять образец карточки' },
@@ -106,7 +109,7 @@ export async function dropperScreen([param]: string[]): Promise<Screen | string>
   return {
     title: `Маркер ${number}`,
     tab: 'markers',
-    back: '/markers',
+    back: parent,
     focused: true,
     body,
     footer,
