@@ -1,8 +1,9 @@
-"""Готовит сырые растры для тестов и отчёта ядра: Node не умеет декодировать webp.
+"""Готовит сырые растры для тестов и отчётов: Node не умеет декодировать webp и jpg.
 
 Запуск из любой папки: python scripts/core-make-fixtures.py
 Нужен Pillow. Результат: samples/raw/<имя>.rgba (RGBA, 8 бит, построчно) и samples/raw/<имя>.json.
-Папка samples/ в git не попадает.
+Кроме образцов берутся все фото из input/cards и input/pages, если они есть.
+Папки samples/ и input/ в git не попадают.
 """
 
 import json
@@ -21,8 +22,10 @@ raw = samples / "raw"
 def main() -> int:
     raw.mkdir(parents=True, exist_ok=True)
     missing = 0
-    for name in NAMES:
-        source = samples / f"{name}.webp"
+    photos = [samples / f"{name}.webp" for name in NAMES]
+    photos += sorted(root.glob("input/cards/*.jpg")) + sorted(root.glob("input/pages/*.jpg"))
+    for source in photos:
+        name = source.stem
         if not source.exists():
             print(f"нет файла: {source}", file=sys.stderr)
             missing += 1

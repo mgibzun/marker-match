@@ -40,7 +40,10 @@ const GLYPH_MIN_CONTRAST = 6;
 /** Набор пикселей в линейном RGB: тройки подряд. */
 export type Pixels = Float64Array;
 
-/** Пиксели четырёхугольника. Шаг около одного пикселя фото, но не больше MAX_ZONE_SAMPLES по стороне. */
+/**
+ * Пиксели четырёхугольника. Шаг около одного пикселя фото, но не больше MAX_ZONE_SAMPLES по стороне.
+ * accept вызывается только для точек внутри фото.
+ */
 export function sampleZone(image: RasterImage, zone: Quad, accept?: (u: number, v: number) => boolean): Pixels {
   const nu = zoneSteps(distance(zone[0], zone[1]), distance(zone[3], zone[2]));
   const nv = zoneSteps(distance(zone[0], zone[3]), distance(zone[1], zone[2]));
@@ -51,11 +54,10 @@ export function sampleZone(image: RasterImage, zone: Quad, accept?: (u: number, 
     const v = (j + 0.5) / nv;
     for (let i = 0; i < nu; i++) {
       const u = (i + 0.5) / nu;
-      if (accept && !accept(u, v)) continue;
       const w = h[6] * u + h[7] * v + h[8];
       const x = (h[0] * u + h[1] * v + h[2]) / w;
       const y = (h[3] * u + h[4] * v + h[5]) / w;
-      if (!inside(image, x, y)) continue;
+      if (!inside(image, x, y) || (accept && !accept(u, v))) continue;
       sampleLinear(image, x, y, out, size);
       size += 3;
     }
@@ -112,6 +114,25 @@ export function normalizedLabs(pixels: Pixels, white: LinearRgb): Lab[] {
     labs.push(linearToLab(pixels[i] * kr, pixels[i + 1] * kg, pixels[i + 2] * kb));
   }
   return labs;
+}
+
+/** То же для зоны, у которой белый меняется поперёк: white(v), v — от 0 до 1 от верхней стороны зоны к нижней. */
+export function zoneLabs(
+  image: RasterImage,
+  zone: Quad,
+  white: (v: number) => LinearRgb,
+  accept: (u: number, v: number) => boolean = () => true,
+): Lab[] {
+  const rows: number[] = [];
+  const pixels = sampleZone(image, zone, (u, v) => {
+    if (!accept(u, v)) return false;
+    rows.push(v);
+    return true;
+  });
+  return rows.map((v, i) => {
+    const [r, g, b] = white(v);
+    return linearToLab(pixels[i * 3] / r, pixels[i * 3 + 1] / g, pixels[i * 3 + 2] / b);
+  });
 }
 
 /** Поканальная медиана после отбрасывания 10 % самых светлых и 10 % самых тёмных пикселей. */

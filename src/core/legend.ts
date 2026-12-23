@@ -5,14 +5,13 @@ import { distance, inside, midpoint, quadHomography, rectQuad, sampleLinear, sub
 import {
   backgroundPixels,
   buildMeasurement,
-  combineSides,
   medianLab,
-  normalizedLabs,
   paperColor,
   sampleZone,
+  zoneLabs,
 } from './measure.ts';
 import { clamp, median, robustCurve, sortedQuantile } from './stats.ts';
-import type { LegendDetection, LegendSquare, LegendStrip, Point, Quad, RasterImage } from './types.ts';
+import type { Lab, LegendDetection, LegendSquare, LegendStrip, Point, Quad, RasterImage } from './types.ts';
 
 /** Зона измерения — центральная доля квадрата. */
 export const SQUARE_ZONE = 0.6;
@@ -43,10 +42,14 @@ const BOUNDARY_VISIBLE = 0.4;
 /** Условия уверенного деления. */
 const MIN_VISIBLE_SHARE = 0.9;
 const WIDTH_TOLERANCE = 0.25;
+/** Средняя оценка границ, если число квадратов не подтверждено: у легенд от 0,75, у пальцев и рисунка до 0,5. */
+const MIN_SCORE = 0.6;
 /** Полоска обязана занимать большую часть рамки, иначе найден посторонний предмет. */
 const MIN_FRAME_SHARE = 0.6;
 /** Зазоры в легенде тонкие: квадрат занимает не меньше этой доли шага. У складок ткани — около половины. */
 const MIN_FILL = 0.65;
+/** Доля длины с ровными краями. У напечатанных легенд она выше 0,9, у закрашенного рисунка редко доходит до 0,6. */
+const MIN_STRAIGHT = 0.8;
 /** Один-два «квадрата» легко находятся случайно: без подтверждения через count им нельзя верить. */
 const MIN_CONFIDENT_COUNT = 3;
 
@@ -67,6 +70,8 @@ interface Band {
   bottom: (s: number) => number;
   /** Наклон границ между квадратами: сдвиг по s на единицу t. Из-за перспективы меняется вдоль s. */
   shear: (s: number) => number;
+  /** Доля закрашенной длины, на которой оба края видны и лежат на своих кривых. */
+  straight: number;
 }
 
 /** Признаки столбцов выпрямленной полоски, шаг H / UNIT. */
@@ -85,6 +90,8 @@ interface Columns {
   on: Uint8Array;
   /** Порог «не бумага». */
   threshold: number;
+  /** Бумага над столбцом и под ним. */
+  whites: PaperSides[];
 }
 
 interface Split {
@@ -95,6 +102,8 @@ interface Split {
   visible: number;
   /** Ширины ячеек не отходят от ожидаемого шага больше чем на WIDTH_TOLERANCE. */
   even: boolean;
+  /** Края квадратов в столбцах, если они стоят раздельно. Иначе края ищутся внутри ячеек. */
+  edges?: [number, number][];
 }
 
 interface Found {
@@ -137,27 +146,31 @@ export function detectLegend(image: RasterImage, strip: LegendStrip): LegendDete
 /** Первое уверенное деление с ожидаемым числом квадратов, иначе лучшее из найденных. */
 function locate(image: RasterImage, frame: Frame, count: number | undefined): Found | null {
   let best: Found | null = null;
+  let bestRank = -Infinity;
   for (const scale of FRAME_SCALES) {
     const height = frame.height * scale;
     if (scale > 1 && height > 0.5 * frame.length) break;
     const band = findBand(image, { ...frame, height });
     if (!band) continue;
     const columns = describeColumns(image, band);
-    const extent = findExtent(columns, band);
+    const apart = separateSquares(columns, band);
+    const extent = apart ? ends(apart) : findExtent(columns, band);
     if (!extent) continue;
-    const split = segment(columns, extent, band);
+    const split = apart ?? segment(columns, extent);
     const squares = split ? split.bounds.length - 1 : 0;
     const confident =
       split !== null &&
       split.visible >= MIN_VISIBLE_SHARE &&
-      split.score >= BOUNDARY_VISIBLE &&
+      split.score >= (squares === count ? BOUNDARY_VISIBLE : MIN_SCORE) &&
       split.even &&
+      band.straight >= MIN_STRAIGHT &&
       (extent[1] - extent[0]) * columns.step >= MIN_FRAME_SHARE * frame.length &&
       (squares >= MIN_CONFIDENT_COUNT || squares === count) &&
-      fillShare(columns, split.bounds) >= MIN_FILL;
+      (apart !== null || (fillShare(columns, split.bounds) >= MIN_FILL && !hasPaperCells(columns, split.bounds)));
     const found = { band, columns, extent, split, confident };
     if (confident && (count === undefined || squares === count)) return found;
-    if (!best || (confident && !best.confident)) best = found;
+    const rank = (confident ? 4 : 0) + (squares === count ? 2 : 0) + (split ? split.score * split.visible : -1);
+    if (rank > bestRank) [best, bestRank] = [found, rank];
   }
   return best;
 }
@@ -194,15 +207,24 @@ const COARSE_COLUMNS = 200;
  * Наибольшая высота полоски в высотах рамки. При ошибке углов внутрь рамка бывает заметно уже полоски.
  */
 const MAX_BAND = 2.8;
+/** Насколько ось полоски отходит от оси рамки, в высотах рамки: у концов и дополнительно посередине. */
+const AXIS_REACH = 1.2;
+const AXIS_BEND = 0.4;
+/** Отличие верхнего поля от нижнего, которое ещё объясняется падением света поперёк полоски (ΔE76). */
+const SIDES_FREE = 15;
+/** Наибольший наклон оси к рамке и цена её отклонения вбок на одну высоту полоски. */
+const AXIS_SLOPE = 0.35;
+const AXIS_COST = 0.05;
 
 /**
- * Полоска — это прямая полоса, которая почти на всей длине рамки темнее или цветнее, чем поля
- * по обе стороны от неё, а сами поля похожи друг на друга. Перебираются положение оси у начала
- * и у конца рамки и высота полосы. Ткань за краем листа и линии рисунка этому условию не отвечают.
+ * Полоска — это полоса, которая почти на всей длине рамки темнее или цветнее, чем поля по обе
+ * стороны от неё, а сами поля похожи друг на друга. Раскрытая книга выгибает лист, поэтому ось
+ * полоски — плавная кривая: для каждой высоты полосы она ищется динамическим программированием.
+ * Ткань за краем листа и линии рисунка этому условию не отвечают.
  */
 function findBand(image: RasterImage, frame: Frame): Band | null {
   const step = frame.height / COARSE_ROWS_PER_FRAME;
-  const reach = Math.ceil((0.55 + 0.9 * MAX_BAND) * COARSE_ROWS_PER_FRAME);
+  const reach = Math.ceil((AXIS_REACH + AXIS_BEND + 0.9 * MAX_BAND) * COARSE_ROWS_PER_FRAME);
   const rows = 2 * reach + 1;
   const cols = COARSE_COLUMNS;
   const pixels = new Float64Array(rows * cols * 3);
@@ -239,91 +261,121 @@ function findBand(image: RasterImage, frame: Frame): Band | null {
   }
   const [sumL, sumA, sumB] = sums;
 
-  const score = (startCenter: number, endCenter: number, h: number, skip = 1): number => {
-    let total = 0;
-    for (let i = 0; i < cols; i += skip) {
-      const center = reach + startCenter + ((endCenter - startCenter) * (i + 0.5)) / cols;
-      const base = i * stride;
-      const t0 = center - h / 2;
-      const t1 = center + h / 2;
-      const a0 = base + bound(t0 + 0.08 * h);
-      const a1 = base + bound(t1 - 0.08 * h);
-      const b0 = base + bound(t0 - 0.4 * h);
-      const b1 = base + bound(t0 - 0.08 * h);
-      const c0 = base + bound(t1 + 0.08 * h);
-      const c1 = base + bound(t1 + 0.4 * h);
-      const na = seen[a1] - seen[a0];
-      const nb = seen[b1] - seen[b0];
-      const nc = seen[c1] - seen[c0];
-      if (na < 1 || nb + nc < 1) continue;
-      const la = (sumL[a1] - sumL[a0]) / na;
-      const aa = (sumA[a1] - sumA[a0]) / na;
-      const ba = (sumB[a1] - sumB[a0]) / na;
-      // Поле, целиком лежащее за краем фото, заменяется другим.
-      const useB = nb >= 1 ? 1 : 0;
-      const useC = nc >= 1 ? 1 : 0;
-      const nb1 = useB ? nb : nc;
-      const nc1 = useC ? nc : nb;
-      const [p0, p1] = useB ? [b0, b1] : [c0, c1];
-      const [q0, q1] = useC ? [c0, c1] : [b0, b1];
-      const lb = (sumL[p1] - sumL[p0]) / nb1;
-      const ab = (sumA[p1] - sumA[p0]) / nb1;
-      const bb = (sumB[p1] - sumB[p0]) / nb1;
-      const lc = (sumL[q1] - sumL[q0]) / nc1;
-      const ac = (sumA[q1] - sumA[q0]) / nc1;
-      const bc = (sumB[q1] - sumB[q0]) / nc1;
-      const db = Math.sqrt((la - lb) ** 2 + (aa - ab) ** 2 + (ba - bb) ** 2);
-      const dc = Math.sqrt((la - lc) ** 2 + (aa - ac) ** 2 + (ba - bc) ** 2);
-      const dSides = Math.sqrt((lb - lc) ** 2 + (ab - ac) ** 2 + (bb - bc) ** 2);
-      const contrast = Math.min(db, dc);
-      const brighter = la > Math.min(lb, lc) + 2;
-      total += (brighter ? -1 : 1) * (contrast / (contrast + 15)) - 0.6 * (dSides / (dSides + 15));
-    }
-    return (total * skip) / cols;
+  /** Средний Lab строк [from, to) столбца. null — эти строки за краем фото. */
+  const mean = (i: number, from: number, to: number): Lab | null => {
+    const a = i * stride + bound(from);
+    const b = i * stride + bound(to);
+    const n = seen[b] - seen[a];
+    return n < 1 ? null : [(sumL[b] - sumL[a]) / n, (sumA[b] - sumA[a]) / n, (sumB[b] - sumB[a]) / n];
+  };
+  /**
+   * Насколько полоса высотой h вокруг строки offset похожа в этом столбце на полоску легенды.
+   * Обе её половины должны отличаться от любого цвета на переходе между верхним и нижним полем:
+   * тогда ни край листа, ни падение света поперёк полоски, ни бумага в зазоре на квадрат не похожи.
+   * И половины должны быть одного цвета: полоса «квадраты вместе с бумагой под ними» не подходит.
+   */
+  const score = (i: number, offset: number, h: number): number => {
+    const center = reach + offset;
+    const t0 = center - h / 2;
+    const t1 = center + h / 2;
+    const upper = mean(i, t0 + 0.08 * h, center);
+    const lower = mean(i, center, t1 - 0.08 * h);
+    // Поле, целиком лежащее за краем фото, заменяется другим.
+    const above = mean(i, t0 - 0.4 * h, t0 - 0.08 * h) ?? mean(i, t1 + 0.08 * h, t1 + 0.4 * h);
+    const below = mean(i, t1 + 0.08 * h, t1 + 0.4 * h) ?? above;
+    if (!upper || !lower || !above || !below) return 0;
+    const difference = Math.hypot(upper[0] - lower[0], upper[1] - lower[1], upper[2] - lower[2]);
+    const outside = Math.min(distanceToSegment(upper, above, below), distanceToSegment(lower, above, below));
+    const contrast = Math.max(0, outside - 0.5 * difference);
+    const brighter = Math.max(upper[0], lower[0]) > Math.max(above[0], below[0]) + 2;
+    const sides = Math.max(0, Math.hypot(above[0] - below[0], above[1] - below[1], above[2] - below[2]) - SIDES_FREE);
+    return (brighter ? -1 : 1) * (contrast / (contrast + 15)) - 0.6 * (sides / (sides + 15));
   };
   const bound = (t: number): number => {
     const i = Math.round(t + 0.5);
     return i < 0 ? 0 : i > rows ? rows : i;
   };
 
-  // Ось полоски при ошибке рамки до половины её высоты не выходит за половину высоты рамки.
-  const range = 0.55 * COARSE_ROWS_PER_FRAME;
-  let best = { score: -Infinity, a: 0, b: 0, h: 0 };
+  let best: { score: number; h: number; path: Float64Array; quality: Float64Array } | null = null;
   for (let h = COARSE_ROWS_PER_FRAME / 8; h <= MAX_BAND * COARSE_ROWS_PER_FRAME; h *= 1.15) {
-    const move = Math.max(1, 0.14 * h);
-    for (let a = -Math.floor(range / move) * move; a <= range; a += move) {
-      for (let b = -Math.floor(range / move) * move; b <= range; b += move) {
-        const value = score(a, b, h, 2);
-        if (value > best.score) best = { score: value, a, b, h };
-      }
-    }
+    const found = traceAxis(cols, (frame.length / cols / step) * AXIS_SLOPE, h, (i, offset) => score(i, offset, h));
+    if (!best || found.score > best.score) best = { ...found, h };
   }
-  if (best.score < MIN_BAND_SCORE) return null;
-  best.score = score(best.a, best.b, best.h);
-  for (let move = Math.max(1, 0.07 * best.h); move >= 0.5; move /= 2) {
-    for (let improved = true; improved; ) {
-      improved = false;
-      for (const [da, db, dh] of [
-        [move, 0, 0],
-        [-move, 0, 0],
-        [0, move, 0],
-        [0, -move, 0],
-        [0, 0, move],
-        [0, 0, -move],
-      ]) {
-        const next = { a: best.a + da, b: best.b + db, h: best.h + dh };
-        if (next.h < 3) continue;
-        const value = score(next.a, next.b, next.h);
-        if (value > best.score + 1e-9) {
-          best = { score: value, ...next };
-          improved = true;
+  if (!best || best.score < MIN_BAND_SCORE) return null;
+  const h = best.h * step;
+  const xs = Float64Array.from({ length: cols }, (_, i) => ((i + 0.5) / cols) * frame.length);
+  const valid = Float64Array.from(best.quality, (value) => (value > MIN_BAND_SCORE ? 1 : 0));
+  if (valid.filter(Boolean).length < 0.1 * cols) return null;
+  const axis = robustCurve(xs, best.path.map((offset) => offset * step), valid, smoothing(frame.length, h), 0.05 * h);
+  const rough = traceEdges(image, frame, tabulate(axis, frame.length, h), h);
+  // Второй проход идёт от найденной середины: края и высота первого зависят от грубой оси.
+  return rough && traceEdges(image, frame, (s) => (rough.top(s) + rough.bottom(s)) / 2, rough.height);
+}
+
+/** Расстояние в Lab от цвета до ближайшей точки отрезка между двумя другими. */
+function distanceToSegment(p: Lab, a: Lab, b: Lab): number {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const length2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2;
+  const t = length2 > 0 ? clamp(((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / length2, 0, 1) : 0;
+  return Math.hypot(p[0] - a[0] - t * d[0], p[1] - a[1] - t * d[1], p[2] - a[2] - t * d[2]);
+}
+
+/** Радиус сглаживания вдоль полоски: шире — устойчивее, уже — точнее повторяет изгиб листа. */
+const smoothing = (length: number, h: number): number => Math.max(3 * h, 0.14 * length);
+
+/**
+ * Путь оси по столбцам с наибольшей суммой оценок. offset — строки от оси рамки.
+ * maxStep — наибольший сдвиг между соседними столбцами.
+ */
+function traceAxis(
+  cols: number,
+  maxStep: number,
+  h: number,
+  score: (i: number, offset: number) => number,
+): { score: number; path: Float64Array; quality: Float64Array } {
+  const move = Math.max(1, 0.08 * h);
+  const side = Math.ceil(((AXIS_REACH + AXIS_BEND) * COARSE_ROWS_PER_FRAME) / move);
+  const width = 2 * side + 1;
+  const jump = Math.max(1, Math.round(maxStep / move));
+  const price = (AXIS_COST * move * cols) / h;
+  const local = new Float64Array(cols * width).fill(-Infinity);
+  const from = new Int32Array(cols * width);
+  let previous = new Float64Array(width);
+  for (let i = 0; i < cols; i++) {
+    const x = (i + 0.5) / cols;
+    const range = (AXIS_REACH + AXIS_BEND * 4 * x * (1 - x)) * COARSE_ROWS_PER_FRAME;
+    const next = new Float64Array(width).fill(-Infinity);
+    for (let j = 0; j < width; j++) {
+      const offset = (j - side) * move;
+      if (Math.abs(offset) > range) continue;
+      let top = -Infinity;
+      for (let k = Math.max(0, j - jump); k <= Math.min(width - 1, j + jump); k++) {
+        const value = previous[k] - price * Math.abs(k - j);
+        if (value > top) {
+          top = value;
+          from[i * width + j] = k;
         }
       }
+      if (top === -Infinity) continue;
+      local[i * width + j] = score(i, offset);
+      next[j] = top + local[i * width + j];
     }
+    previous = next;
   }
-  const slope = ((best.b - best.a) * step) / frame.length;
-  return traceEdges(image, frame, (s) => best.a * step + slope * s, best.h * step);
+  let j = previous.indexOf(Math.max(...previous));
+  const total = previous[j] / cols;
+  const path = new Float64Array(cols);
+  const quality = new Float64Array(cols);
+  for (let i = cols - 1; i >= 0; i--) {
+    path[i] = (j - side) * move;
+    quality[i] = local[i * width + j];
+    j = from[i * width + j];
+  }
+  return { score: total, path, quality };
 }
+
+/** Отклонение края от плавной кривой, ещё похожее на напечатанный квадрат, в высотах полоски. */
+const EDGE_WOBBLE = 0.07;
 
 /** Точные верхний и нижний края полоски: полоска может быть изогнута вместе с листом. */
 function traceEdges(image: RasterImage, frame: Frame, center: (s: number) => number, h: number): Band | null {
@@ -378,14 +430,22 @@ function traceEdges(image: RasterImage, frame: Frame, center: (s: number) => num
     }
   }
   if (topValid.filter(Boolean).length < 2 || bottomValid.filter(Boolean).length < 2) return null;
-  const radius = Math.max(5 * h, 0.4 * frame.length);
+  const radius = smoothing(frame.length, h);
   const top = tabulate(robustCurve(xs, tops, topValid, radius, 0.02 * h), frame.length, h);
   const bottom = tabulate(robustCurve(xs, bottoms, bottomValid, radius, 0.02 * h), frame.length, h);
   const heights = Array.from(xs, (s) => bottom(s) - top(s));
   const height = median(heights);
   if (!(Math.min(...heights) > 0.4 * h) || !Number.isFinite(height)) return null;
-  const straight: Band = { frame, height, top, bottom, shear: () => 0 };
-  return { ...straight, shear: estimateShear(image, straight) };
+  let painted = 0;
+  let neat = 0;
+  for (let i = 0; i < count; i++) {
+    if (!topValid[i] && !bottomValid[i]) continue;
+    painted++;
+    const off = Math.max(Math.abs(tops[i] - top(xs[i])), Math.abs(bottoms[i] - bottom(xs[i])));
+    if (topValid[i] && bottomValid[i] && off <= EDGE_WOBBLE * h) neat++;
+  }
+  const upright: Band = { frame, height, top, bottom, shear: () => 0, straight: neat / painted };
+  return { ...upright, shear: estimateShear(image, upright) };
 }
 
 /** Кривая по узлам с шагом h/2: локальная регрессия дорога для вызова на каждый пиксель. */
@@ -459,6 +519,101 @@ function estimateShear(image: RasterImage, band: Band): (s: number) => number {
   return (s) => m0 + (m1 - m0) * clamp(s / band.frame.length, -0.2, 1.2);
 }
 
+/* ---------- Бумага поперёк полоски ---------- */
+
+/** Белый над полоской и под ней. */
+interface PaperSides {
+  above: LinearRgb;
+  below: LinearRgb;
+}
+const BRIGHT: PaperSides = { above: [1, 1, 1], below: [1, 1, 1] };
+/** Середины полос бумаги, в высотах полоски от её верхнего края. */
+const ABOVE_AT = -(PAPER_NEAR + PAPER_FAR) / 2;
+const BELOW_AT = 1 - ABOVE_AT;
+/**
+ * Раскрытый лист у нижнего края загибается, и свет поперёк полоски падает вдвое. Поэтому стороны
+ * могут отличаться по яркости во столько раз и всё ещё обе быть бумагой того же листа.
+ */
+const SAME_SHEET_RATIO = 0.35;
+/** А оттенок у них одинаковый: другой цвет — это обложка, стол или рука (C* одной стороны относительно другой). */
+const SAME_SHEET_CHROMA = 9;
+
+/** Одна из сторон может лежать за краем листа или под глубокой тенью — тогда белый берётся с другой. */
+function paperSides(above: LinearRgb | null, below: LinearRgb | null): PaperSides | null {
+  if (!above || !below) {
+    const only = above ?? below;
+    return only && { above: only, below: only };
+  }
+  const [light, dark] = luminance(...above) >= luminance(...below) ? [above, below] : [below, above];
+  const [l, a, b] = linearToLab(dark[0] / light[0], dark[1] / light[1], dark[2] / light[2]);
+  const ratio = luminance(...dark) / luminance(...light);
+  // У тёмного цвета тот же сдвиг каналов даёт меньшую насыщенность, поэтому она приводится к светлоте бумаги.
+  const same = ratio >= SAME_SHEET_RATIO && (Math.hypot(a, b) * 100) / l <= SAME_SHEET_CHROMA;
+  return same ? { above, below } : { above: light, below: light };
+}
+
+/** Белый на высоте v: между сторонами освещённость меняется плавно, поэтому интерполируется логарифм. */
+function paperAcross({ above, below }: PaperSides): (v: number) => LinearRgb {
+  const logs = above.map((value, c) => Math.log(Math.max(below[c], 1e-4) / Math.max(value, 1e-4)));
+  return (v) => {
+    const t = clamp((v - ABOVE_AT) / (BELOW_AT - ABOVE_AT), 0, 1);
+    return above.map((value, c) => Math.max(value, 1e-4) * Math.exp(logs[c] * t)) as LinearRgb;
+  };
+}
+
+/** Ширина отрезка, по которому берётся одна оценка бумаги, и радиус сглаживания оценок, в столбцах. */
+const PAPER_BIN = 5;
+const PAPER_SMOOTH = 1.1 * UNIT;
+
+/**
+ * Бумага над каждым столбцом и под ним. Оценки по коротким отрезкам сглаживаются устойчивой кривой:
+ * окно пошире взяло бы самое светлое место, а у корешка свет вдоль полоски падает быстро.
+ */
+function paperAlong(
+  pixels: Float64Array,
+  known: Uint8Array,
+  count: number,
+  rows: number,
+  row: (v: number) => number,
+): PaperSides[] {
+  const bins = Math.ceil(count / PAPER_BIN);
+  const side = (v0: number, v1: number): (LinearRgb | null)[] =>
+    Array.from({ length: bins }, (_, n) => {
+      const list: number[] = [];
+      for (let i = n * PAPER_BIN; i < Math.min(count, (n + 1) * PAPER_BIN); i++) {
+        for (let j = row(v0); j < row(v1); j++) {
+          const k = i * rows + j;
+          if (known[k]) list.push(pixels[k * 3], pixels[k * 3 + 1], pixels[k * 3 + 2]);
+        }
+      }
+      return paperColor(Float64Array.from(list));
+    });
+  const above = side(-PAPER_FAR, -PAPER_NEAR);
+  const below = side(1 + PAPER_NEAR, 1 + PAPER_FAR);
+  const raw = above.map((a, n) => paperSides(a, below[n]));
+  const valid = raw.map((sides) => (sides ? 1 : 0));
+  if (valid.filter(Boolean).length < 2) return Array.from({ length: count }, () => BRIGHT);
+  const middles = raw.map((_, n) => (n + 0.5) * PAPER_BIN);
+  const smooth = (key: keyof PaperSides): LinearRgb[] => {
+    const curves = [0, 1, 2].map((c) => {
+      const values = raw.map((sides) => (sides ? sides[key][c] : 0));
+      const level = median(values.filter((_, n) => valid[n]));
+      const curve = robustCurve(middles, values, valid, PAPER_SMOOTH, 0.01 * level);
+      return middles.map((x) => Math.max(1e-4, curve(x)));
+    });
+    return middles.map((_, n) => [curves[0][n], curves[1][n], curves[2][n]]);
+  };
+  const smoothAbove = smooth('above');
+  const smoothBelow = smooth('below');
+  return Array.from({ length: count }, (_, i) => {
+    const x = clamp((i + 0.5) / PAPER_BIN - 0.5, 0, bins - 1);
+    const n = Math.min(bins - 2, Math.floor(x));
+    const mix = (list: LinearRgb[]): LinearRgb =>
+      [0, 1, 2].map((c) => list[n][c] + (list[n + 1][c] - list[n][c]) * (x - n)) as LinearRgb;
+    return { above: mix(smoothAbove), below: mix(smoothBelow) };
+  });
+}
+
 /* ---------- Признаки столбцов ---------- */
 
 function describeColumns(image: RasterImage, band: Band): Columns {
@@ -478,26 +633,7 @@ function describeColumns(image: RasterImage, band: Band): Columns {
   }
 
   const row = (v: number): number => Math.round((v + SIDE) * UNIT);
-  // Бумага по бокам в узлах через четверть высоты, окно — полторы высоты.
-  const nodeStep = UNIT / 4;
-  const nodes: LinearRgb[] = [];
-  for (let n = 0; n * nodeStep < count + nodeStep; n++) {
-    const middle = n * nodeStep;
-    const side = (v0: number, v1: number): LinearRgb | null => {
-      const list: number[] = [];
-      for (let i = Math.max(0, middle - 30); i < Math.min(count, middle + 30); i += 2) {
-        for (let j = row(v0); j < row(v1); j++) {
-          const k = i * rows + j;
-          if (known[k]) list.push(pixels[k * 3], pixels[k * 3 + 1], pixels[k * 3 + 2]);
-        }
-      }
-      return paperColor(Float64Array.from(list));
-    };
-    nodes.push(
-      combineSides(side(-PAPER_FAR, -PAPER_NEAR), side(1 + PAPER_NEAR, 1 + PAPER_FAR)) ?? nodes[n - 1] ?? [1, 1, 1],
-    );
-  }
-
+  const whites = paperAlong(pixels, known, count, rows, row);
   const middleRows = range(row(0.1), row(0.9));
   // Строки у краёв квадрата: значок туда почти не заходит.
   const cleanRows = [...range(row(0.07), row(0.21)), ...range(row(0.79), row(0.93))];
@@ -511,11 +647,10 @@ function describeColumns(image: RasterImage, band: Band): Columns {
   const labs = new Float64Array(rows * 3);
   const d = new Float64Array(rows);
   for (let i = 0; i < count; i++) {
-    const n = Math.min(nodes.length - 2, Math.floor(i / nodeStep));
-    const f = i / nodeStep - n;
-    const paper = [0, 1, 2].map((c) => nodes[n][c] * (1 - f) + nodes[n + 1][c] * f);
+    const white = paperAcross(whites[i]);
     for (let j = 0; j < rows; j++) {
       const k = (i * rows + j) * 3;
+      const paper = white((j + 0.5) / UNIT - SIDE);
       const lab = linearToLab(pixels[k] / paper[0], pixels[k + 1] / paper[1], pixels[k + 2] / paper[2]);
       labs.set(lab, j * 3);
       d[j] = Math.hypot(Math.min(0, lab[0] - 100), lab[1], lab[2]);
@@ -540,7 +675,7 @@ function describeColumns(image: RasterImage, band: Band): Columns {
   }
   const threshold = clamp(2 * median(side) + 2, ON_MIN, ON_MAX);
   const on = Uint8Array.from(clean, (value, i) => (value > threshold && value > SIDE_CONTRAST * side[i] ? 1 : 0));
-  return { start, step, count, clean, evidence, on, threshold };
+  return { start, step, count, clean, evidence, on, threshold, whites };
 }
 
 /** Относительная глубина провала 0..1: насколько столбец ближе к бумаге, чем соседи слева и справа. */
@@ -562,12 +697,17 @@ function range(from: number, to: number): number[] {
 
 /* ---------- Концы полоски и деление на квадраты ---------- */
 
-/** Первый и последний столбец полоски. Бледный квадрат в середине цепочку не рвёт. */
-function findExtent(columns: Columns, band: Band): [number, number] | null {
-  const { on, count } = columns;
+/** Столбцы, где ищутся квадраты: рамка с запасом по концам. */
+function searchRange({ count, start, step }: Columns, band: Band): [number, number] {
   const reach = END_REACH * band.height;
-  const first = Math.max(0, Math.floor((-reach - columns.start) / columns.step));
-  const last = Math.min(count, Math.ceil((band.frame.length + reach - columns.start) / columns.step));
+  return [
+    Math.max(0, Math.floor((-reach - start) / step)),
+    Math.min(count, Math.ceil((band.frame.length + reach - start) / step)),
+  ];
+}
+
+/** Непрерывные отрезки столбцов, отмеченных в on. */
+function paintedRuns(on: ArrayLike<number | boolean>, [first, last]: [number, number]): [number, number][] {
   const runs: [number, number][] = [];
   for (let i = first; i < last; ) {
     if (!on[i]) {
@@ -579,6 +719,12 @@ function findExtent(columns: Columns, band: Band): [number, number] | null {
     if (end - i >= 0.25 * UNIT) runs.push([i, end]);
     i = end;
   }
+  return runs;
+}
+
+/** Первый и последний столбец полоски. Бледный квадрат в середине цепочку не рвёт. */
+function findExtent(columns: Columns, band: Band): [number, number] | null {
+  const runs = paintedRuns(columns.on, searchRange(columns, band));
   let best: [number, number] | null = null;
   let current: [number, number] | null = null;
   for (const run of runs) {
@@ -591,107 +737,180 @@ function findExtent(columns: Columns, band: Band): [number, number] | null {
   return best && best[1] - best[0] >= 0.5 * UNIT ? best : null;
 }
 
+/** Квадраты считаются стоящими раздельно, если между ними не меньше этой доли высоты чистой бумаги. */
+const APART_GAP = 0.18 * UNIT;
+/** Край отдельного квадрата резкий: на таком расстоянии от него уже почти полный цвет и почти бумага. */
+const EDGE_REACH = Math.round(0.1 * UNIT);
+
 /**
- * Деление динамическим программированием. Шаг квадратов почти постоянен, поэтому границы ищутся
- * цепочкой: каждая следующая — примерно через шаг, там, где лучше всего виден зазор или смена цвета.
- * Шаг перебирается; побеждает тот, у которого границы в среднем видны лучше и не пропущены явные.
- *
- * При съёмке под углом дальние квадраты мельче: их высота падает как 1/z, а шаг вдоль полоски —
- * как степень высоты от первой до второй. Поэтому перебирается и показатель степени.
+ * Квадраты с широкими промежутками: каждый — отдельный отрезок. Ширины и шаг у них почти одинаковые,
+ * края резкие (этим они отличаются от складок ткани). Пропущенный бледный квадрат виден как двойной шаг.
+ * null — квадраты стоят вплотную или это не легенда.
  */
-function segment(columns: Columns, extent: [number, number], band: Band): Split | null {
-  const length = extent[1] - extent[0];
-  const scale = (x: number): number => {
-    const s = columns.start + x * columns.step;
-    return clamp((band.bottom(s) - band.top(s)) / band.height, 0.5, 2);
-  };
-  const ratio = scale(extent[1]) / scale(extent[0]);
-  const powers = Math.abs(Math.log(ratio)) < 0.06 ? [0] : [0, 1, 2];
-  let best: Split | null =
-    length <= 1.45 * UNIT ? { bounds: [...extent], score: BOUNDARY_VISIBLE, visible: 1, even: true } : null;
-  let bestPitch: (x: number) => number = () => length;
-  for (const power of powers) {
-    const factors = Float64Array.from({ length: extent[1] + 1 }, (_, x) => scale(x) ** power);
-    for (let pitch = PITCH_MIN * UNIT; pitch <= PITCH_MAX * UNIT; pitch *= 1.02) {
-      if (length < 1.5 * pitch) break;
-      const pitchAt = (x: number): number => pitch * factors[Math.round(x)];
-      const split = chain(columns.evidence, extent, pitchAt);
-      if (split && (!best || split.score > best.score)) {
-        best = split;
-        bestPitch = pitchAt;
-      }
+function separateSquares(columns: Columns, band: Band): Split | null {
+  const { clean } = columns;
+  const [first, last] = searchRange(columns, band);
+  // Уровень чистой бумаги внутри полоски: если квадраты стоят раздельно, её там не меньше пятой части.
+  const paper = sortedQuantile(clean.slice(first, last).sort(), 0.15);
+  const limit = Math.max(columns.threshold, 2 * paper + 2);
+  const all = paintedRuns(Array.from(clean, (value, i) => value > limit && columns.on[i]), [first, last]);
+  if (all.length < MIN_CONFIDENT_COUNT) return null;
+  const width = median(all.map(([a, b]) => b - a));
+  const regular = all.filter(([a, b]) => Math.abs(b - a - width) <= WIDTH_TOLERANCE * width);
+  if (regular.length < MIN_CONFIDENT_COUNT || regular.length < 0.7 * all.length) return null;
+  if (width < PITCH_MIN * UNIT || width > PITCH_MAX * UNIT) return null;
+  const center = ([a, b]: [number, number]): number => (a + b) / 2;
+  const steps = regular.slice(1).map((run, i) => center(run) - center(regular[i]));
+  const pitch = median(steps);
+  if (pitch - width < APART_GAP) return null;
+
+  // Самая длинная цепочка с ровным шагом. Чужая легенда за промежутком в неё не попадает.
+  let best: { edges: [number, number][]; seen: number } = { edges: [], seen: 0 };
+  let current = { edges: [regular[0]], seen: 1 };
+  steps.forEach((step, i) => {
+    const jump = Math.round(step / pitch);
+    if (Math.abs(step / pitch - jump) <= WIDTH_TOLERANCE && (jump === 1 || jump === 2)) {
+      const middle = center(regular[i]) + step / 2;
+      if (jump === 2) current.edges.push([middle - width / 2, middle + width / 2]);
+      current.edges.push(regular[i + 1]);
+      current.seen++;
+    } else {
+      if (current.seen > best.seen) best = current;
+      current = { edges: [regular[i + 1]], seen: 1 };
     }
-  }
-  if (!best || best.bounds.length < 5) return best;
-  // Второй проход: шаг берётся по найденным квадратам, он плавно меняется из-за изгиба листа.
-  const { bounds } = best;
-  const widths = bounds.slice(1).map((b, i) => b - bounds[i]);
-  const centers = bounds.slice(1).map((b, i) => (b + bounds[i]) / 2);
-  const local = robustCurve(centers, widths, widths.map(() => 1), length, 0.02 * UNIT);
-  const table = Float64Array.from({ length: Math.ceil(length / 10) + 2 }, (_, i) => {
-    const x = Math.min(extent[1], extent[0] + 10 * i);
-    return clamp(local(x), 0.75 * bestPitch(x), 1.3 * bestPitch(x));
   });
-  const refined = chain(columns.evidence, extent, (x) => {
-    const t = (x - extent[0]) / 10;
-    const i = Math.floor(t);
-    return table[i] + (table[i + 1] - table[i]) * (t - i);
-  });
-  return refined && refined.score >= best.score ? refined : best;
+  if (current.seen > best.seen) best = current;
+  const { edges, seen } = best;
+  if (seen < MIN_CONFIDENT_COUNT) return null;
+
+  const at = (x: number): number => clean[clamp(Math.round(x), 0, columns.count - 1)];
+  const sharp = edges.filter(([a, b]) => {
+    const level = median(clean.subarray(Math.round(a + 0.2 * width), Math.round(b - 0.2 * width)));
+    const inner = Math.min(at(a + EDGE_REACH), at(b - EDGE_REACH));
+    const outer = Math.max(at(a - EDGE_REACH), at(b + EDGE_REACH));
+    return inner - outer >= 0.6 * level;
+  }).length;
+  if (sharp < 0.7 * seen) return null;
+  return { bounds: boundsOf(edges, pitch), edges, score: sharp / seen, visible: seen / edges.length, even: true };
 }
 
-function chain(evidence: Float64Array, extent: [number, number], pitchAt: (x: number) => number): Split | null {
+/** Границы ячеек посередине промежутков между отдельными квадратами. */
+function boundsOf(edges: [number, number][], pitch: number): number[] {
+  const margin = (pitch - median(edges.map(([a, b]) => b - a))) / 2;
+  const inner = edges.slice(1).map(([a], i) => (edges[i][1] + a) / 2);
+  return [edges[0][0] - margin, ...inner, edges[edges.length - 1][1] + margin];
+}
+
+const ends = ({ bounds }: Split): [number, number] => [bounds[0], bounds[bounds.length - 1]];
+
+/** Шаг меняется от квадрата к квадрату не больше чем во столько раз; SPREAD — обычный разброс (в логарифме). */
+const PITCH_JUMP = 1.2;
+const PITCH_SPREAD = 0.09;
+const PITCH_PRICE = 0.06;
+/** Во сколько раз могут отличаться самый широкий и самый узкий квадраты полоски. */
+const PITCH_RANGE = 1.9;
+
+/**
+ * Деление динамическим программированием. Границы ищутся цепочкой: каждая следующая — примерно через
+ * такой же шаг, как предыдущая, там, где лучше всего виден зазор или смена цвета. Постоянный шаг не
+ * требуется: при съёмке под углом дальние квадраты мельче, а у корешка лист уходит вниз и они сжаты.
+ * Каждая граница платит за себя, иначе мелкое деление выигрывало бы числом границ.
+ *
+ * Начать и закончить цепочка может не у самых концов полоски: тень у корешка бывает неотличима от
+ * краски, и к первому квадрату прирастает кусок бумаги.
+ */
+function segment(columns: Columns, extent: [number, number]): Split | null {
+  const { evidence } = columns;
   const [from, to] = extent;
-  const size = to - from + 1;
-  const score = new Float64Array(size).fill(-Infinity);
-  const back = new Int32Array(size).fill(-1);
-  score[0] = 0;
-  for (let x = 1; x < size; x++) {
-    const pitch = pitchAt(from + x);
-    const reward = x === size - 1 ? 0 : evidence[from + x];
-    const low = Math.max(0, x - Math.floor(1.24 * pitch));
-    const high = x - Math.ceil(0.76 * pitch);
-    for (let y = low; y <= high; y++) {
-      if (score[y] === -Infinity) continue;
-      const deviation = (x - y - pitch) / (0.08 * pitch);
-      // Каждая граница платит за себя, иначе мелкое деление выигрывало бы числом границ.
-      const value = score[y] + reward - BOUNDARY_VISIBLE - 0.06 * deviation * deviation;
-      if (value > score[x]) {
-        score[x] = value;
-        back[x] = y;
+  const length = to - from;
+  const single: Split | null =
+    length <= 1.45 * UNIT ? { bounds: [...extent], score: BOUNDARY_VISIBLE, visible: 1, even: true } : null;
+  const least = Math.round(0.55 * UNIT);
+  const most = Math.round(PITCH_MAX * UNIT);
+  const widths = most - least + 1;
+  const size = length + 1;
+  // best[x, w] — лучшая цепочка с границей в x, последний квадрат которой имеет ширину w.
+  const best = new Float64Array(size * widths).fill(-Infinity);
+  const back = new Int32Array(size * widths).fill(-1);
+  const slack = Math.round(END_SLACK * UNIT);
+  const opening = (x: number): number => endValue(columns, from + x, 1);
+  const price = (w: number, before: number): number => PITCH_PRICE * (Math.log(w / before) / PITCH_SPREAD) ** 2;
+  for (let x = least; x < size; x++) {
+    for (let w = least; w <= Math.min(most, x); w++) {
+      const y = x - w;
+      let top = y <= slack ? opening(y) : -Infinity;
+      let source = -1;
+      if (y >= least) {
+        const low = Math.max(least, Math.ceil(w / PITCH_JUMP));
+        const high = Math.min(most, Math.floor(w * PITCH_JUMP));
+        for (let before = low; before <= high; before++) {
+          const value = best[y * widths + before - least];
+          if (value === -Infinity) continue;
+          const total = value + evidence[from + y] - BOUNDARY_VISIBLE - price(w, before);
+          if (total > top) {
+            top = total;
+            source = before;
+          }
+        }
       }
+      best[x * widths + w - least] = top;
+      back[x * widths + w - least] = source;
     }
   }
-  if (back[size - 1] < 0) return null;
-  const bounds: number[] = [];
-  for (let x = size - 1; x >= 0; x = back[x]) {
-    bounds.push(from + x);
-    if (x === 0) break;
+  let end = { value: -Infinity, x: 0, w: 0 };
+  for (let x = Math.max(least, size - 1 - slack); x < size; x++) {
+    for (let w = least; w <= Math.min(most, x); w++) {
+      const value = best[x * widths + w - least] + endValue(columns, from + x, -1);
+      if (value > end.value) end = { value, x, w };
+    }
   }
-  bounds.reverse();
+  if (end.value === -Infinity) return single;
+  const bounds: number[] = [from + end.x];
+  for (let { x, w } = end; w > 0; ) {
+    const before = back[x * widths + w - least];
+    x -= w;
+    w = before;
+    bounds.unshift(from + x);
+  }
   const inner = bounds.slice(1, -1);
-  if (!inner.length) return null;
+  if (!inner.length) return single;
   const values = inner.map((b) => evidence[b]);
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const missed = countMissed(evidence, bounds);
-  return {
+  const cells = bounds.slice(1).map((b, i) => b - bounds[i]);
+  const split: Split = {
     bounds,
-    score: mean - (0.5 * missed) / bounds.length - (0.06 / inner.length) * deviationCost(bounds, pitchAt),
+    score: values.reduce((a, b) => a + b, 0) / values.length - (0.5 * countMissed(evidence, bounds)) / bounds.length,
     visible: values.filter((v) => v >= BOUNDARY_VISIBLE).length / values.length,
-    even: bounds.slice(1).every((b, i) => {
-      const pitch = pitchAt((b + bounds[i]) / 2);
-      return Math.abs(b - bounds[i] - pitch) <= WIDTH_TOLERANCE * pitch;
-    }),
+    even: Math.max(...cells) <= PITCH_RANGE * Math.min(...cells) && isSmooth(cells),
   };
+  return !single || split.score > single.score ? split : single;
 }
 
-function deviationCost(bounds: number[], pitchAt: (x: number) => number): number {
-  let sum = 0;
-  for (let i = 1; i < bounds.length; i++) {
-    const pitch = pitchAt(bounds[i]);
-    sum += ((bounds[i] - bounds[i - 1] - pitch) / (0.08 * pitch)) ** 2;
-  }
-  return sum;
+/** Насколько далеко от концов полоски может стоять первая или последняя граница, в высотах. */
+const END_SLACK = 1.2;
+
+/**
+ * Похож ли столбец x на край полоски: с внутренней стороны (direction) краска, с внешней бумага.
+ * Чем больше отличие, тем лучше.
+ */
+function endValue({ clean, threshold }: Columns, x: number, direction: 1 | -1): number {
+  const mean = (from: number, to: number): number => {
+    let sum = 0;
+    for (let d = from; d < to; d++) sum += clean[clamp(Math.round(x + d), 0, clean.length - 1)];
+    return sum / (to - from);
+  };
+  const near = Math.round(0.08 * UNIT);
+  const far = Math.round(0.5 * UNIT);
+  const inner = direction > 0 ? mean(near, far) : mean(-far, -near);
+  const outer = direction > 0 ? mean(-far, -near) : mean(near, far);
+  return clamp((inner - outer) / Math.max(2 * threshold, inner), -1, 1);
+}
+
+/** Ширина каждого квадрата близка к средней ширине соседей. */
+function isSmooth(cells: number[]): boolean {
+  return cells.every((width, i) => {
+    const near = cells.slice(Math.max(0, i - 2), i + 3);
+    return Math.abs(width - median(near)) <= WIDTH_TOLERANCE * median(near);
+  });
 }
 
 /** Явные границы, которые деление не использовало. */
@@ -720,6 +939,7 @@ function guessedSplit(bounds: number[]): Split {
  * есть слабый след (очень бледный квадрат), полоска продолжается. Иначе — поровну на count.
  */
 function extendToCount(columns: Columns, split: Split, count: number): Split {
+  if (split.edges) return extendApart(columns, split.edges, count) ?? guessedSplit(evenBounds(ends(split), count));
   const bounds = [...split.bounds];
   const pitch = median(bounds.slice(1).map((b, i) => b - bounds[i]));
   const missing = count - (bounds.length - 1);
@@ -742,15 +962,32 @@ function extendToCount(columns: Columns, split: Split, count: number): Split {
   return guessedSplit(evenBounds(extent, count));
 }
 
+/** То же для отдельных квадратов: недостающие ставятся через шаг с того конца, где след краски заметнее. */
+function extendApart(columns: Columns, found: [number, number][], count: number): Split | null {
+  if (count < found.length || count > found.length + 2) return null;
+  const edges = [...found];
+  const width = median(edges.map(([a, b]) => b - a));
+  const pitch = median(edges.slice(1).map(([a], i) => a - edges[i][0]));
+  const trace = ([a, b]: [number, number]): number =>
+    a < 0 || b >= columns.count ? 0 : median(columns.clean.subarray(Math.round(a + 0.2 * width), Math.round(b - 0.2 * width)));
+  while (edges.length < count) {
+    const head: [number, number] = [edges[0][0] - pitch, edges[0][0] - pitch + width];
+    const tail: [number, number] = [edges[edges.length - 1][0] + pitch, edges[edges.length - 1][0] + pitch + width];
+    if (trace(head) > trace(tail)) edges.unshift(head);
+    else edges.push(tail);
+  }
+  return { ...guessedSplit(boundsOf(edges, pitch)), edges };
+}
+
 /* ---------- Границы и цвет квадратов ---------- */
 
 function measureSquares(image: RasterImage, band: Band, columns: Columns, split: Split): LegendSquare[] {
   const { bounds } = split;
   const sAt = (column: number): number => columns.start + column * columns.step;
   // У расчётных границ нет зазоров, по которым можно найти края, поэтому квадрат занимает всю ячейку.
-  const edges = split.visible > 0 ? squareEdges(columns, bounds) : bounds.slice(1).map((b, i) => [bounds[i], b]);
-  const whites = squareWhites(image, band, bounds.map(sAt));
-  return edges.map(([a, b], i) => {
+  const edges = split.edges ?? (split.visible > 0 ? squareEdges(columns, bounds) : bounds.slice(1).map((b, i) => [bounds[i], b]));
+  return edges.map(([a, b]) => {
+    const middle = clamp(Math.round((a + b) / 2), 0, columns.count - 1);
     const s0 = sAt(a);
     const s1 = sAt(b);
     const quad: Quad = [
@@ -759,7 +996,7 @@ function measureSquares(image: RasterImage, band: Band, columns: Columns, split:
       bandPoint(band, s1, 1),
       bandPoint(band, s0, 1),
     ];
-    return { quad, measurement: measureSquare(image, quad, whites[i]) };
+    return { quad, measurement: measureSquare(image, quad, columns.whites[middle]) };
   });
 }
 
@@ -785,14 +1022,14 @@ function squareEdges(columns: Columns, bounds: number[]): [number, number][] {
     heads.push(inset(bounds[i - 1], bounds[i]));
     tails.push(inset(bounds[i], bounds[i - 1]));
   }
-  const settle = (values: number[]): number[] => {
-    // У крайних квадратов граница совпадает с краем полоски, поэтому типичный отступ берётся по всем.
+  // outer — крайний квадрат: снаружи от него бумага, а не сосед, поэтому его собственный край надёжен.
+  const settle = (values: number[], outer: number): number[] => {
     const known = values.filter(Number.isFinite);
     const typical = known.length ? median(known) : 0;
-    return values.map((v) => (Number.isFinite(v) && Math.abs(v - typical) <= 0.08 * UNIT ? v : typical));
+    return values.map((v, i) => (Number.isFinite(v) && (i === outer || Math.abs(v - typical) <= 0.08 * UNIT) ? v : typical));
   };
-  const head = settle(heads);
-  const tail = settle(tails);
+  const head = settle(heads, 0);
+  const tail = settle(tails, tails.length - 1);
   return head.map((h, i) => [bounds[i] + h, bounds[i + 1] - tail[i]]);
 }
 
@@ -801,53 +1038,34 @@ function fillShare(columns: Columns, bounds: number[]): number {
   return median(squareEdges(columns, bounds).map(([a, b], i) => (b - a) / (bounds[i + 1] - bounds[i])));
 }
 
-/** Локальный белый квадратов: бумага по бокам, сглаженная вдоль полоски. */
-function squareWhites(image: RasterImage, band: Band, bounds: number[]): LinearRgb[] {
-  const centers: number[] = [];
-  const raw: (LinearRgb | null)[] = [];
-  for (let i = 1; i < bounds.length; i++) {
-    const width = bounds[i] - bounds[i - 1];
-    const s0 = bounds[i - 1] - 0.5 * width;
-    const s1 = bounds[i] + 0.5 * width;
-    const side = (v0: number, v1: number): LinearRgb | null =>
-      paperColor(
-        sampleZone(image, [
-          bandPoint(band, s0, v0),
-          bandPoint(band, s1, v0),
-          bandPoint(band, s1, v1),
-          bandPoint(band, s0, v1),
-        ]),
-      );
-    centers.push((bounds[i] + bounds[i - 1]) / 2);
-    raw.push(combineSides(side(-PAPER_FAR, -PAPER_NEAR), side(1 + PAPER_NEAR, 1 + PAPER_FAR)));
-  }
-  const valid = raw.map((w) => (w ? 1 : 0));
-  if (!valid.some(Boolean)) return raw.map(() => [1, 1, 1]);
-  const curves = [0, 1, 2].map((c) => {
-    const values = raw.map((w) => (w ? w[c] : 0));
-    const level = median(values.filter((_, i) => valid[i]));
-    return robustCurve(centers, values, valid, 5 * band.height, 0.01 * level);
+/**
+ * Среди ячеек много бумажных, стоящих между закрашенными: это раздельные квадраты, у которых
+ * за квадраты приняты и промежутки.
+ */
+function hasPaperCells({ clean }: Columns, bounds: number[]): boolean {
+  const levels = bounds.slice(1).map((b, i) => {
+    const margin = 0.25 * (b - bounds[i]);
+    return median(clean.subarray(Math.round(bounds[i] + margin), Math.round(b - margin)));
   });
-  return raw.map((own, i) => {
-    const smooth: LinearRgb = [curves[0](centers[i]), curves[1](centers[i]), curves[2](centers[i])];
-    return smooth.every((v) => Number.isFinite(v) && v > 0) ? smooth : (own ?? [1, 1, 1]);
-  });
+  const paper = levels.filter((level, i) => i > 0 && i < levels.length - 1 && level < 0.2 * Math.min(levels[i - 1], levels[i + 1]));
+  return paper.length > 0.2 * levels.length;
 }
 
 /** Цвет квадрата: центральная зона без пикселей значка. */
-function measureSquare(image: RasterImage, quad: Quad, white: LinearRgb): LegendSquare['measurement'] {
+function measureSquare(image: RasterImage, quad: Quad, sides: PaperSides): LegendSquare['measurement'] {
+  const white = paperAcross(sides);
   const m = (1 - SQUARE_ZONE) / 2;
   const zone = subQuad(quad, m, m, 1 - m, 1 - m);
-  const labs = normalizedLabs(sampleZone(image, zone), white);
+  const labs = zoneLabs(image, zone, (v) => white(m + v * SQUARE_ZONE));
   // Рамка у края квадрата, где значка нет, подсказывает цвет фона.
   const near = 0.1;
-  const rim = sampleZone(
+  const rim = zoneLabs(
     image,
     subQuad(quad, near, near, 1 - near, 1 - near),
+    (v) => white(near + v * (1 - 2 * near)),
     (u, v) => Math.min(u, v, 1 - u, 1 - v) < 0.12,
   );
-  const ring = rim.length ? medianLab(normalizedLabs(rim, white)) : null;
-  return buildMeasurement(backgroundPixels(labs, ring), white, zone);
+  return buildMeasurement(backgroundPixels(labs, rim.length ? medianLab(rim) : null), white(0.5), zone);
 }
 
 /** Полоска не найдена: рамка делится поровну на count. Без count возвращать нечего. */
@@ -859,8 +1077,8 @@ function splitFrame(image: RasterImage, quad: Quad, count: number | undefined): 
     const square = rectQuad(h, i / count, 0, (i + 1) / count, 1);
     const beside = (v0: number, v1: number): LinearRgb | null =>
       paperColor(sampleZone(image, rectQuad(h, i / count, v0, (i + 1) / count, v1)));
-    const white = combineSides(beside(-PAPER_FAR, -PAPER_NEAR), beside(1 + PAPER_NEAR, 1 + PAPER_FAR)) ?? [1, 1, 1];
-    squares.push({ quad: square, measurement: measureSquare(image, square, white) });
+    const sides = paperSides(beside(-PAPER_FAR, -PAPER_NEAR), beside(1 + PAPER_NEAR, 1 + PAPER_FAR)) ?? BRIGHT;
+    squares.push({ quad: square, measurement: measureSquare(image, square, sides) });
   }
   return { squares, confident: false, detectedCount: 0 };
 }

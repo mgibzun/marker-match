@@ -12,26 +12,45 @@ const PALETTE: Rgb[] = [
   [123, 85, 46], [128, 74, 30], [40, 90, 60], [20, 40, 110], [230, 90, 30],
 ];
 const MARGIN = 1.6;
-const PITCH = 1.05;
 
 export const light = (x: number, y: number): LinearRgb => {
   const k = 0.45 + 0.0003 * x + 0.0002 * y;
   return [k, 0.97 * k, 0.88 * k];
 };
 
+/** Как лежит и освещён лист. Все размеры — в сторонах квадрата. */
+export interface Sheet {
+  /** Шум камеры в единицах sRGB. */
+  noise?: number;
+  /** Промежуток между квадратами. */
+  gap?: number;
+  /** Прогиб полоски посередине: раскрытая книга выгибает лист. */
+  bend?: number;
+  /** Во сколько раз свет падает поперёк полоски на одну её высоту: лист загибается вниз. */
+  falloff?: number;
+  /** Насколько уже первый квадрат, чем дальние: у корешка лист уходит от камеры. */
+  squeeze?: number;
+}
+
 /** Квадраты стороной 1 с зазором, значок-скобка внутри, рядом линия рамки и штрихи рисунка. */
-export function legendScene(quad: Quad, count: number, width: number, height: number, noise = 0) {
-  const length = count * PITCH - (PITCH - 1);
-  const { toPhoto, toSurface } = placed(quad, length + 2 * MARGIN, 1 + 2 * MARGIN);
+export function legendScene(quad: Quad, count: number, width: number, height: number, sheet: Sheet = {}) {
+  const { noise = 0, gap: space = 0.05, bend = 0, falloff = 1, squeeze = 0 } = sheet;
+  const starts = [0];
+  const sizes: number[] = [];
+  for (let i = 0; i < count; i++) {
+    sizes.push(1 - squeeze * Math.exp(-i / 2));
+    starts.push(starts[i] + sizes[i] * (1 + space));
+  }
+  const length = starts[count] - sizes[count - 1] * space;
+  const { toPhoto, toSurface } = placed(quad, length + 2 * MARGIN, 1 + 2 * MARGIN + bend);
   const colors = Array.from({ length: count }, (_, i) => PALETTE[i % PALETTE.length]);
   const paints = colors.map(linear);
-  const paint = (x: number, y: number): LinearRgb | null => {
-    const u = x - MARGIN;
-    const v = y - MARGIN;
+  const sag = (u: number): number => (4 * bend * u * (length - u)) / length ** 2;
+  const ink = (u: number, v: number): LinearRgb | null => {
     if (v > -0.33 && v < -0.29) return [0.08, 0.08, 0.08];
     if (v < -0.33 && Math.abs(((u + 0.4 * v) * 1.7) % 1) < 0.06) return [0.3, 0.3, 0.3];
-    const i = Math.floor(u / PITCH);
-    const du = u - i * PITCH;
+    const i = starts.filter((start) => start <= u).length - 1;
+    const du = (u - starts[i]) / sizes[i];
     if (i < 0 || i >= count || du > 1 || v < 0 || v > 1) return null;
     // Значок: светлый на тёмном, тёмный на светлом, занимает около трети центральной зоны.
     const glyph =
@@ -39,10 +58,19 @@ export function legendScene(quad: Quad, count: number, width: number, height: nu
     if (glyph) return srgbToLab(colors[i])[0] < 55 ? [0.95, 0.95, 0.95] : [0.02, 0.02, 0.02];
     return paints[i];
   };
+  const paint = (x: number, y: number): LinearRgb | null => {
+    const u = x - MARGIN;
+    const v = y - MARGIN - sag(u);
+    const color = ink(u, v);
+    if (falloff === 1) return color;
+    const shade = falloff ** -(Math.min(1.6, Math.max(-0.6, v)) + 0.6);
+    return (color ?? [1, 1, 1]).map((c) => c * shade) as LinearRgb;
+  };
   const image = render({ width, height, light, layers: [{ toSurface, paint }], noise });
+  const corner = (u: number, v: number) => at(toPhoto, MARGIN + u, MARGIN + v + sag(u));
   const squares = colors.map((_, i): Quad => {
-    const a = MARGIN + i * PITCH;
-    return [at(toPhoto, a, MARGIN), at(toPhoto, a + 1, MARGIN), at(toPhoto, a + 1, MARGIN + 1), at(toPhoto, a, MARGIN + 1)];
+    const [a, b] = [starts[i], starts[i] + sizes[i]];
+    return [corner(a, 0), corner(b, 0), corner(b, 1), corner(a, 1)];
   });
   const strip: Quad = [squares[0][0], squares[count - 1][1], squares[count - 1][2], squares[0][3]];
   const side = (gap(strip[0], strip[3]) + gap(strip[1], strip[2])) / 2;

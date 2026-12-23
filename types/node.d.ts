@@ -159,6 +159,7 @@ declare module 'node:fs' {
   export function rmSync(path: Path, options?: { recursive?: boolean; force?: boolean }): void;
   export function statSync(path: Path): Stats;
   export function writeFileSync(path: Path, data: string | Uint8Array, encoding?: BufferEncoding): void;
+  export function appendFileSync(path: string | URL, data: string): void;
 }
 
 declare module 'node:fs/promises' {
