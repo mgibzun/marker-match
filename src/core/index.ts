@@ -5,6 +5,7 @@
  * синтаксис TypeScript (без enum, namespace и свойств-параметров конструктора).
  * Тогда код запускается в Node 24 без сборки и без установленных пакетов.
  */
+import * as book from './book.ts';
 import * as card from './card.ts';
 import * as color from './color.ts';
 import * as legend from './legend.ts';
@@ -32,3 +33,5 @@ export const missingColors: CoreApi['missingColors'] = missing.missingColors;
 export const describeColor: CoreApi['describeColor'] = names.describeColor;
 export const analyzeReference: CoreApi['analyzeReference'] = reference.analyzeReference;
 export const renderPreview: CoreApi['renderPreview'] = preview.renderPreview;
+export const parseBookPalettes: CoreApi['parseBookPalettes'] = book.parseBookPalettes;
+export const bookPalettesFile: CoreApi['bookPalettesFile'] = book.bookPalettesFile;
