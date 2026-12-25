@@ -22,6 +22,11 @@ const WHITE_NOISE = 0.01;
  * 1,5–2,6, под самыми бледными красками до 1,15, одинаково при шаге сетки от 42 до 120 пикселей.
  */
 const BARE_OUTLINE = 1.3;
+/**
+ * Такая доля чистой бумаги внутри контура — образец не закрашен, даже если посередине есть разводы:
+ * ими бывает след от пробы сухим маркером. У закрашенных образцов бумаги внутри меньше десятой части.
+ */
+const BARE_SHARE = 0.3;
 
 /** Координаты сетки (столбец, строка) → фото. Для одной строки или столбца шаг берётся квадратным. */
 export function gridHomography(grid: CardGrid): Homography | null {
@@ -81,7 +86,7 @@ export function measureCard(image: RasterImage, grid: CardGrid): CardMeasurement
     const clipped = own && whiteFlags(own).includes('white-clipped') ? (['white-clipped'] as const) : [];
     const cell = buildMeasurement(normalizedLabs(sampleZone(image, zone), white), white, zone, clipped);
     // Бледная краска от бумаги почти не отличается, но печатный контур она перекрывает.
-    if (isPaperLike(cell.lab) && outlineInk(image, h, u, v, white) > BARE_OUTLINE) cell.flags.push('unpainted');
+    if ((isPaperLike(cell.lab) || bareShare(image, h, u, v, white) > BARE_SHARE) && outlineInk(image, h, u, v, white) > BARE_OUTLINE) cell.flags.push('unpainted');
     else if (hasGlare(image, cell, white)) cell.flags.push('glare');
     return cell;
   });
@@ -100,6 +105,12 @@ function cellPaper(image: RasterImage, h: Homography, u: number, v: number): Lin
   const above = rectQuad(h, u - w, v - PAPER_BAND_OUTER, u + w, v - PAPER_BAND_INNER);
   const below = rectQuad(h, u - w, v + PAPER_BAND_INNER, u + w, v + PAPER_BAND_OUTER);
   return combineSides(paperColor(sampleZone(image, above)), paperColor(sampleZone(image, below)));
+}
+
+/** Доля чистой бумаги внутри контура ячейки. */
+function bareShare(image: RasterImage, h: Homography, u: number, v: number, white: LinearRgb): number {
+  const labs = normalizedLabs(sampleZone(image, rectQuad(h, u - 0.36, v - 0.17, u + 0.36, v + 0.17)), white);
+  return labs.filter(isPaperLike).length / Math.max(1, labs.length);
 }
 
 /**

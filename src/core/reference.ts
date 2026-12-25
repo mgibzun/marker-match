@@ -121,10 +121,13 @@ function findInks(labs: Float32Array, { width, height }: { width: number; height
   const largest = new Float64Array(centers.length);
   let far = 0;
   const refined = [...centers];
-  for (const { peak, bins: cloud } of colorClouds(bins)) {
-    const weight = cloud.reduce((sum, bin) => sum + bin.weight, 0);
+  const clouds = colorClouds(bins).map(({ peak, bins: cloud }) => {
     const { index, distance } = settleTie(centers, peak, labs);
-    if (distance >= FAR) {
+    return { peak, cloud, weight: cloud.reduce((sum, bin) => sum + bin.weight, 0), index: distance < FAR ? index : -1 };
+  });
+  shareOut(clouds.filter(({ weight, index }) => index >= 0 && index < legend.length && weight > LARGE_CLOUD * total), legend, centers);
+  for (const { peak, cloud, weight, index } of clouds) {
+    if (index < 0) {
       far += weight;
       continue;
     }
@@ -135,6 +138,42 @@ function findInks(labs: Float32Array, { width, height }: { width: number; height
     refined[index] = centerOf(peak);
   }
   return { centers: refined, tints, far: far / total };
+}
+
+/** Облако такой доли заливок — заметный участок рисунка. */
+const LARGE_CLOUD = 0.004;
+/** Два облака точно разного цвета, если их вершины дальше друг от друга. */
+const DISTINCT = 6;
+/** Насколько дальше может быть свободный квадрат, чем занятый, чтобы облако отошло к нему. */
+const SHARE_COST = 6;
+
+/**
+ * Два больших облака разного цвета не могут относиться к одному квадрату, если рядом есть похожий
+ * квадрат без единого облака: на странице нужны все. Дальнее облако отходит к нему, когда отличается
+ * от ближнего в ту же сторону, что и сами квадраты друг от друга.
+ */
+function shareOut(clouds: { peak: Lab; weight: number; index: number }[], legend: readonly Lab[], centers: readonly Center[]): void {
+  const reach = (k: number, [l, a, b]: Lab): number => distanceTo(centers[k], l, a, b);
+  for (const cloud of [...clouds].sort((a, b) => b.weight - a.weight)) {
+    const own = cloud.index;
+    const rival = clouds.find((other) => other !== cloud && other.index === own && reach(own, other.peak) < reach(own, cloud.peak) && gapOf(other.peak, cloud.peak) > DISTINCT);
+    if (!rival) continue;
+    let [best, least] = [-1, reach(own, cloud.peak) + SHARE_COST];
+    for (let k = 0; k < legend.length; k++) {
+      if (clouds.some(({ index }) => index === k) || !sameWay(rival.peak, cloud.peak, legend[own], legend[k])) continue;
+      const distance = reach(k, cloud.peak);
+      if (distance < least) [best, least] = [k, distance];
+    }
+    if (best >= 0) cloud.index = best;
+  }
+}
+
+const gapOf = (p: Lab, q: Lab): number => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+
+/** Отличаются ли цвета двух пар в одну сторону: угол между разностями меньше 60°. */
+function sameWay(p: Lab, q: Lab, from: Lab, to: Lab): boolean {
+  const dot = [0, 1, 2].reduce((sum, c) => sum + (q[c] - p[c]) * (to[c] - from[c]), 0);
+  return dot > 0.5 * gapOf(p, q) * gapOf(from, to);
 }
 
 /** Два цвета полоски подходят облаку почти одинаково, если разница расстояний меньше этой. */
@@ -184,7 +223,7 @@ function matchTone(bins: readonly Bin[], total: number, legend: readonly Lab[]):
 
 /** Ширина облака одного цвета по светлоте и по оси насыщенности и оттенка. */
 const CLOUD_L = 3.5;
-const CLOUD_AB = 3;
+const CLOUD_AB = 2;
 
 /** Облака цвета: каждая ячейка поднимается к ближайшей вершине плотности (mean shift). */
 function colorClouds(bins: readonly Bin[]): { peak: Lab; bins: Bin[] }[] {

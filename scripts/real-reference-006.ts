@@ -1,9 +1,8 @@
 /**
  * Страница 6: образец, превью нашим кодом и то, что получилось на бумаге.
  * node scripts/real-reference-006.ts → out/reference-006-report.html
- * Перед первым запуском: python scripts/core-make-fixtures.py и node scripts/real-build-set.ts
+ * Перед первым запуском: python scripts/core-make-fixtures.py
  */
-import { readFileSync } from 'node:fs';
 import { gridHomography } from '../src/core/card.ts';
 import { labToXyz, linearToLab, LINEAR_LUT, xyzToLinear } from '../src/core/color.ts';
 import type { LinearRgb } from '../src/core/color.ts';
@@ -13,9 +12,8 @@ import type { CardGrid, Lab, LegendDetection, MarkerColor, Quad, RasterImage } f
 import { sampleZone } from '../src/core/measure.ts';
 import { flattenPicture } from '../src/core/picture.ts';
 import { median, quantile } from '../src/core/stats.ts';
-import type { Backup } from '../src/storage/backup.ts';
-import { compareShots, loadCards } from './real-cards.ts';
-import { css, escape, figure, ink, loadPhoto, num, path, writeReport } from './real-common.ts';
+import { firstShots, loadCards, markVeiled, SUN_CARDS } from './real-cards.ts';
+import { css, escape, figure, ink, loadPhoto, num, writeReport } from './real-common.ts';
 
 const SYMBOLS = '1234567890abcdefhj';
 /** Код, который приложение выдало раньше по полоске, снятой на солнце. */
@@ -31,12 +29,16 @@ const REFERENCE = { picture: quad(146, 163, 1326, 131, 1395, 1750, 228, 1790), s
 const FINISHED = { picture: quad(108, 32, 1386, 58, 1390, 1854, 70, 1862), strip: quad(226, 1887, 1210, 1868, 1211, 1918, 227, 1938) };
 const SUNNY_STRIP = quad(177, 1863, 1127, 1850, 1128, 1897, 178, 1910);
 
-const { set } = JSON.parse(readFileSync(path('public/data/marker-set.json'), 'utf8')) as Backup;
-const cards = await loadCards();
+const cards = await loadCards(SUN_CARDS);
+const shots = firstShots(cards[0]);
+markVeiled(shots);
+/** Код для страницы выдавался по карточкам, снятым на солнце, поэтому и набор здесь тот же. */
+const set = {
+  markers: cards.flatMap((card) => card.samples).filter(({ status }) => status === 'painted').map(({ number, measured }): MarkerColor => ({ number, lab: measured.lab, enabled: true })),
+};
 const samples = new Map(cards.flatMap((card) => card.samples).map((sample) => [sample.number, sample]));
-const shots = compareShots(cards[0]);
 /** Карточка 1 снята ещё и в комнате. */
-const roomLab = new Map(shots.pairs.map(({ sample, home }): [number, Lab] => [sample.number, home.lab]));
+const roomLab = new Map(shots.pairs.map(({ sample, other: home }): [number, Lab] => [sample.number, home.lab]));
 const markerLab = (number: number): Lab => {
   const sample = samples.get(number);
   if (!sample) throw new Error(`Нет маркера ${number}`);
@@ -105,8 +107,8 @@ function headerBlack(image: RasterImage, grid: CardGrid, white: readonly number[
 }
 
 const clear = shots.pairs.filter(({ sample }) => !sample.measured.flags.includes('glare'));
-const [sun, room] = [clear.map(({ sample }) => sample.measured.lab), clear.map(({ home }) => home.lab)];
-const [sunBlack, roomBlack] = [headerBlack(cards[0].image, cards[0].grid, cards[0].samples[5].measured.white), headerBlack(shots.image, shots.grid, shots.pairs[5].home.white)];
+const [sun, room] = [clear.map(({ sample }) => sample.measured.lab), clear.map(({ other: home }) => home.lab)];
+const [sunBlack, roomBlack] = [headerBlack(cards[0].image, cards[0].grid, cards[0].samples[5].measured.white), headerBlack(shots.image, shots.grid, shots.pairs[5].other.white)];
 const gaps = (a: Lab[], b: Lab[]): number[] => a.map((lab, i) => deltaE2000(lab, b[i]));
 const grey = (level: number): number[] => [level, level, level];
 let limit = { middle: Infinity, sun: 0, room: 0 };

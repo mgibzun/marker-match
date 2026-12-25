@@ -18,6 +18,8 @@ type Cell = {
   glare?: number;
   /** Во сколько раз гладкая краска ярче, чем paint. */
   gain?: number;
+  /** Не закрашен, но посередине след от пробы. */
+  smear?: Rgb;
 };
 const EMPTY = 0;
 const CREAM = 1;
@@ -57,7 +59,7 @@ function cardScene(step = 110, light = daylight, cells = CELLS): { image: Raster
     const cell = cells[r * COLS + c];
     if (Math.abs(du) > 0.44 || Math.abs(dv) > 0.26) return null;
     const outline = Math.abs(du) > 0.42 || Math.abs(dv) > 0.24;
-    if (!cell.paint) return outline ? [0.05, 0.05, 0.05] : null;
+    if (!cell.paint) return outline ? [0.05, 0.05, 0.05] : cell.smear && Math.abs(du) < 0.28 && dv > -0.16 && dv < 0.03 ? linear(cell.smear) : null;
     const color = linear(cell.paint);
     const shown = cell.glare ? cell.glare * shine(du, dv) : 0;
     // Сквозь слой краски контур едва виден.
@@ -84,6 +86,14 @@ test('карточка: почти белая краска не считаетс
   assert.ok(fromPaper(WHITE) < 2, `белая краска: ${fromPaper(WHITE).toFixed(1)}`);
   assert.ok(fromPaper(CREAM) > 2.5, `кремовая: ${fromPaper(CREAM).toFixed(1)}`);
   assert.deepEqual([cells[WHITE].flags, cells[CREAM].flags], [[], []]);
+});
+
+test('карточка: бледный след от пробы не делает пустой образец закрашенным', () => {
+  const cells: Cell[] = CELLS.map((cell, i) => (i === EMPTY ? { smear: [236, 240, 215] } : i === CREAM ? { paint: [236, 240, 215] } : cell));
+  const { image, grid } = cardScene(110, daylight, cells);
+  const measured = measureCard(image, grid).cells;
+  assert.ok(deltaE2000(measured[EMPTY].lab, [100, 0, 0]) > 2.5, 'цвет зоны уже не бумага');
+  assert.deepEqual(flagged(measured, 'unpainted'), EMPTIES);
 });
 
 test('карточка: блик на бледной краске отличается от гладкой белой краски, которая белее бумаги', () => {
@@ -173,6 +183,11 @@ const REAL: { name: string; corners: number[]; unpainted: number[]; glare: numbe
   { name: 'card-a-yellow-green-blue', corners: [96, 851, 1423, 841, 1436, 1342, 88, 1352], unpainted: [3, 65], glare: [23], pale: [14] },
   { name: 'card-b-mixed', corners: [1157, 141, 1153, 1395, 680, 1395, 685, 138], unpainted: [14, 29, 41, 56, 59, 65], glare: [], pale: [68, 69] },
   { name: 'card-c-pink-purple', corners: [99, 869, 1419, 853, 1438, 1363, 87, 1362], unpainted: [25, 29], glare: [11, 35], pale: [16, 71] },
+  // Сняты в комнате. Пусты только 359 и 287, на обоих следы от проб.
+  { name: 'card-1-room', corners: [207, 540, 1816, 526, 1866, 1132, 183, 1166], unpainted: [], glare: [], pale: [38] },
+  { name: 'card-a-room', corners: [123, 462, 1876, 456, 1886, 1112, 133, 1113], unpainted: [65], glare: [], pale: [3, 14] },
+  { name: 'card-b-room', corners: [128, 516, 1882, 511, 1890, 1166, 130, 1181], unpainted: [], glare: [], pale: [68, 69] },
+  { name: 'card-c-room', corners: [113, 493, 1890, 506, 1896, 1165, 109, 1165], unpainted: [25], glare: [], pale: [16, 35, 71] },
 ];
 
 /** Уменьшить фото вдвое, усредняя свет. */

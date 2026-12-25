@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { LinearRgb } from '../../src/core/color.ts';
-import { analyzeReference, deltaE2000, detectLegend, renderPreview, srgbToLab } from '../../src/core/index.ts';
+import { analyzeReference, deltaE2000, detectLegend, labToSrgb, renderPreview, srgbToLab } from '../../src/core/index.ts';
 import type { Quad, RasterImage, ReferenceAnalysis, ReferenceLayout, Rgb } from '../../src/core/index.ts';
 import { median } from '../../src/core/stats.ts';
 import { assertFast, at, linear, loadSample, placed, render } from './helpers.ts';
@@ -44,6 +44,9 @@ interface Look {
   light?: (x: number, y: number) => LinearRgb;
   /** Полоска не от этой картинки. */
   alien?: boolean;
+  /** Другие краски картинки и другие цвета квадратов. */
+  inks?: Rgb[];
+  squares?: Rgb[];
 }
 
 const lamp = (x: number, y: number): LinearRgb => {
@@ -52,10 +55,10 @@ const lamp = (x: number, y: number): LinearRgb => {
 };
 const PHOTO: Quad = [{ x: 60, y: 40 }, { x: 640, y: 70 }, { x: 610, y: 820 }, { x: 40, y: 790 }];
 
-function sheet({ crush = 0, light = lamp, alien = false }: Look = {}): { image: RasterImage; layout: ReferenceLayout } {
+function sheet({ crush = 0, light = lamp, alien = false, inks = INKS, squares = inks }: Look = {}): { image: RasterImage; layout: ReferenceLayout } {
   const [fw, fh] = [W + 2 * MARGIN, H + 2 * MARGIN + 6];
   const { toPhoto, toSurface } = placed(PHOTO, fw, fh);
-  const paints = INKS.map(linear);
+  const paints = inks.map(linear);
   const paint = (x: number, y: number): LinearRgb | null => {
     const [u, v] = [x - MARGIN, y - MARGIN];
     // Растр печати: мелкая рябь, период около трёх пикселей.
@@ -68,7 +71,7 @@ function sheet({ crush = 0, light = lamp, alien = false }: Look = {}): { image: 
     const [i, d] = [Math.floor((u - 8) / 5), (u - 8) % 5];
     if (v < H + 3 || v > H + 7 || i < 0 || i >= INKS.length || d > 4) return null;
     if (Math.abs(d - 2) < 0.35 && Math.abs(v - H - 5) < 1.1) return srgbToLab(INKS[i])[0] < 55 ? [0.9, 0.9, 0.9] : [0.05, 0.05, 0.05];
-    const own = alien ? linear([[250, 20, 200], [30, 30, 250], [120, 0, 120], [250, 0, 0], [200, 160, 250], [90, 0, 30], [0, 0, 120], [250, 120, 200]][i] as Rgb) : paints[i];
+    const own = alien ? linear([[250, 20, 200], [30, 30, 250], [120, 0, 120], [250, 0, 0], [200, 160, 250], [90, 0, 30], [0, 0, 120], [250, 120, 200]][i] as Rgb) : linear(squares[i]);
     return own.map((value) => Math.max(0.002, value - crush)) as LinearRgb;
   };
   const image = render({ width: 700, height: 860, light, noise: 1.5, layers: [{ toSurface, paint }] });
@@ -135,6 +138,16 @@ test('образец: тёмные квадраты полоски темнее 
   for (const i of [HAIR, SHINE, SKIN, SKY]) assert.ok(off(found.legend, i) < 3, `цвет ${i}: ${off(found.legend, i).toFixed(1)}`);
 });
 
+test('образец: два близких серых расходятся по своим квадратам, даже если один квадрат снят темнее', () => {
+  // Цвета сковороды и двери со страницы 15. Квадрат двери темнее самой двери, и ближе к ней чужой квадрат.
+  const inks = INKS.map((ink, i): Rgb => (i === GOLD ? labToSrgb([48.7, -3.5, -2]) : i === ORANGE ? labToSrgb([43.8, -8.2, -7.2]) : ink));
+  const squares = inks.map((ink, i): Rgb => (i === GOLD ? labToSrgb([48, -3, -5]) : i === ORANGE ? labToSrgb([34, -5, -9]) : ink));
+  const { image, layout } = sheet({ inks, squares });
+  const found = analyzeReference(image, layout);
+  assert.ok(score(found).fills > 0.97, `заливки ${score(found).fills.toFixed(3)}`);
+  assert.ok(deltaE2000(found.legend.squares[ORANGE].measurement.lab, srgbToLab(inks[ORANGE])) < 3);
+});
+
 test('образец: неточная рамка даёт ту же картинку, чужая — confident: false', () => {
   const { image, layout } = plain;
   const moved = (dx: number, dy: number): Quad => layout.picture.map((p, i) => ({ x: p.x + dx * (i % 2 ? 1 : 0.5), y: p.y + dy })) as Quad;
@@ -193,6 +206,20 @@ test('превью: null оставляет цвет образца, но без
 
 /* ---------- Настоящие образцы ---------- */
 
+/** Одна и та же картинка снята дважды, поэтому точки общие. */
+const MERMAID: Record<string, [number, number][]> = {
+  '3': [[402, 756], [57, 835], [690, 654], [575, 874]],
+  '5': [[115, 551], [144, 772], [575, 819]],
+  '6': [[57, 276], [259, 433], [489, 551], [29, 449]],
+  '7': [[489, 402]],
+  'k': [[172, 157], [517, 47], [948, 79], [34, 47]],
+  'a': [[707, 252], [690, 79]],
+  'b': [[644, 299]],
+  'e': [[575, 409], [632, 677]],
+  'd': [[373, 323]],
+  'h': [[730, 204]],
+  '.': [[345, 591], [747, 535], [345, 945], [920, 945]],
+};
 /** Рамки и точки размечены глазами. Точки — в тысячных долях картинки, «.» — бумага. */
 const REAL: { name: string; picture: number[]; strip: number[]; symbols: string; points: Record<string, [number, number][]> }[] = [
   {
@@ -220,18 +247,53 @@ const REAL: { name: string; picture: number[]; strip: number[]; symbols: string;
     picture: [152, 245, 1882, 277, 1988, 1532, 122, 1556],
     strip: [130, 364, 111, 1413, 61, 1413, 80, 364],
     symbols: '1234567890abcdefhk',
+    points: MERMAID,
+  },
+  {
+    name: 'reference-013',
+    picture: [127, 1772, 172, 160, 1301, 111, 1330, 1758],
+    strip: [237, 1789, 1212, 1773, 1212, 1817, 238, 1832],
+    symbols: '1234567890abcdefhk',
+    points: MERMAID,
+  },
+  {
+    // Дверь «6» и сковорода «2» — близкие серые: их путала поправка тона.
+    name: 'reference-015',
+    picture: [192, 139, 1275, 104, 1315, 1664, 182, 1678],
+    strip: [228, 1693, 1259, 1678, 1259, 1721, 228, 1735],
+    symbols: '1234567890abcdefhjkmnpqrs',
     points: {
-      '3': [[402, 756], [57, 835], [690, 654], [575, 874]],
-      '5': [[115, 551], [144, 772], [575, 819]],
-      '6': [[57, 276], [259, 433], [489, 551], [29, 449]],
-      '7': [[489, 402], [460, 362]],
-      'k': [[172, 157], [517, 47], [948, 79], [34, 47]],
-      'a': [[707, 252], [690, 79]],
-      'b': [[644, 299]],
-      'e': [[575, 409], [632, 677]],
-      'd': [[373, 323]],
-      'h': [[730, 204]],
-      '.': [[345, 591], [747, 535], [345, 945], [920, 945]],
+      '2': [[309, 91], [384, 177]],
+      '6': [[942, 65], [942, 323], [730, 263], [965, 516]],
+      '7': [[822, 280], [799, 355]],
+      '5': [[633, 258], [852, 27]],
+      'b': [[377, 355], [60, 925], [497, 215]],
+      'e': [[166, 108], [724, 108]],
+      'd': [[53, 602], [60, 774]],
+      'c': [[286, 409]],
+      'r': [[497, 742], [452, 860]],
+      's': [[678, 968]],
+      'q': [[384, 710]],
+      '3': [[317, 172]],
+    },
+  },
+  {
+    // Картинка напечатана повёрнутой на 90°.
+    name: 'reference-035',
+    picture: [118, 1779, 133, 108, 1335, 92, 1340, 1784],
+    strip: [151, 1796, 1277, 1801, 1276, 1845, 151, 1839],
+    symbols: '1234567890abcdefghjkm',
+    points: {
+      'j': [[104, 363], [917, 276]],
+      'k': [[667, 87], [896, 87]],
+      '.': [[125, 87], [562, 334], [573, 812]],
+      '0': [[562, 392]],
+      '3': [[333, 812], [688, 812], [771, 537]],
+      '2': [[802, 624]],
+      '5': [[188, 696]],
+      '6': [[89, 870], [438, 928]],
+      'c': [[896, 392]],
+      'g': [[42, 986], [208, 979]],
     },
   },
 ];

@@ -2,7 +2,7 @@
 
 Запуск из любой папки: python scripts/core-make-fixtures.py
 Нужен Pillow. Результат: samples/raw/<имя>.rgba (RGBA, 8 бит, построчно) и samples/raw/<имя>.json.
-Кроме образцов берутся все фото из input/cards и input/pages и цветные образцы страниц
+Кроме образцов берутся все фото из input/cards, input/cards-room и input/pages и цветные образцы страниц
 input/book/reference-*.jpg, если они есть.
 Папки samples/ и input/ в git не попадают.
 """
@@ -25,7 +25,7 @@ def main() -> int:
     missing = 0
     photos = [samples / f"{name}.webp" for name in NAMES]
     photos += sorted(root.glob("input/cards/*.jpg")) + sorted(root.glob("input/pages/*.jpg"))
-    photos += sorted(root.glob("input/book/reference-*.jpg"))
+    photos += sorted(root.glob("input/cards-room/*.jpg")) + sorted(root.glob("input/book/reference-*.jpg"))
     for source in photos:
         name = source.stem
         if not source.exists():

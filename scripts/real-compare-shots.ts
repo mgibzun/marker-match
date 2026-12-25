@@ -9,12 +9,14 @@ import { labToSrgb } from '../src/core/index.ts';
 import type { CardGrid, Lab, Measurement, RasterImage } from '../src/core/index.ts';
 import { medianLab, normalizedLabs, sampleZone } from '../src/core/measure.ts';
 import { median, quantile } from '../src/core/stats.ts';
-import { compareShots, loadCards } from './real-cards.ts';
+import { firstShots, loadCards, markVeiled, SUN_CARDS } from './real-cards.ts';
 import type { Card, Pair } from './real-cards.ts';
 import { css, escape, ink, num, writeReport } from './real-common.ts';
 
-const cards = await loadCards();
-const { image: homeImage, grid: homeGrid, pairs, curve } = compareShots(cards[0]);
+const cards = await loadCards(SUN_CARDS);
+const shots = firstShots(cards[0]);
+markVeiled(shots);
+const { image: homeImage, grid: homeGrid, pairs, curve } = shots;
 const column = (pick: (pair: Pair) => number, from = pairs): number[] => from.map(pick);
 const summary = (values: number[]): string =>
   `медиана ${num(median(values))}, 90-й процентиль ${num(quantile(values, 0.9))}, наибольшее ${num(Math.max(...values))}`;
@@ -24,7 +26,7 @@ const summary = (values: number[]): string =>
 const total = summary(column(({ deltaE }) => deltaE));
 const residual = summary(column(({ residual: value }) => value));
 const shifts = ['L', 'a', 'b'].map((axis, c) => {
-  const values = pairs.map(({ sample, home }) => sample.measured.lab[c] - home.lab[c]);
+  const values = pairs.map(({ sample, other: home }) => sample.measured.lab[c] - home.lab[c]);
   return { axis, middle: median(values), low: quantile(values, 0.1), high: quantile(values, 0.9) };
 });
 const LEVELS = [5, 15, 25, 35, 45, 55, 65, 75, 85, 95];
@@ -41,7 +43,7 @@ function printedBlack(image: RasterImage, grid: CardGrid, white: Measurement['wh
 }
 const blacks = {
   sun: printedBlack(cards[0].image, cards[0].grid, cards[0].samples[5].measured.white)[0],
-  home: printedBlack(homeImage, homeGrid, pairs[5].home.white)[0],
+  home: printedBlack(homeImage, homeGrid, pairs[5].other.white)[0],
 };
 
 /* ---------- Качество фото ---------- */
@@ -68,7 +70,7 @@ function quality(name: string, cells: Measurement[], notes: string): string[] {
 const remarks = ({ samples }: Card): string =>
   samples.filter(({ status, note }) => status !== 'empty' && note).map(({ number, note }) => `${number}: ${note}`).join('; ') || '—';
 const photos = [
-  quality('Карточка 1, в помещении', pairs.map(({ home }) => home), '—'),
+  quality('Карточка 1, в помещении', pairs.map(({ other: home }) => home), '—'),
   ...cards.map((card) => quality(`${card.title}, солнце`, card.samples.map(({ measured }) => measured), remarks(card))),
 ];
 
@@ -90,7 +92,7 @@ writeReport(
 <div class="scroll"><table>${row(['Фото', 'Бумага, 0–255', 'Перепад света по карточке', 'Наибольший скачок между соседями', 'Флаги', 'Замечания'], 'th')}${photos.map((cells) => row(cells)).join('')}</table></div>
 <h2>Все маркеры карточки 1, от худшего</h2>
 <div class="scroll"><table>${row(['№', 'Название', 'Помещение', 'Солнце', 'ΔE', 'ΔE без общего сдвига'], 'th')}${worst
-    .map(({ sample, home, deltaE, residual: rest }) => row([`<b>${sample.number}</b>`, escape(sample.name), chip(home.lab), chip(sample.measured.lab), num(deltaE), num(rest)]))
+    .map(({ sample, other: home, deltaE, residual: rest }) => row([`<b>${sample.number}</b>`, escape(sample.name), chip(home.lab), chip(sample.measured.lab), num(deltaE), num(rest)]))
     .join('')}</table></div>`,
 );
 console.log(`ΔE: ${total}\nбез общего сдвига светлоты: ${residual}`);

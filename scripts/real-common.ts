@@ -4,10 +4,12 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { fileURLToPath } from 'node:url';
 import { readCard } from '../src/ai/card.ts';
 import { DEFAULT_MODEL } from '../src/ai/index.ts';
-import type { CardRecognition, LegendRecognition } from '../src/ai/index.ts';
+import type { CardRecognition, LegendRecognition, ReferenceRecognition, SmartMatchRequest, SmartMatchResult } from '../src/ai/index.ts';
 import { findLegend } from '../src/ai/legend.ts';
+import { findReference } from '../src/ai/reference.ts';
 import { createSession } from '../src/ai/session.ts';
 import type { Session } from '../src/ai/session.ts';
+import { matchSmart } from '../src/ai/smart.ts';
 import type { Point, Quad, RasterImage } from '../src/core/index.ts';
 
 declare global {
@@ -22,8 +24,8 @@ export const path = (name: string): string => fileURLToPath(new URL(name, root))
 const CACHE = 'out/real-cache/';
 /** По строке на каждый отправленный запрос, включая неудачные. */
 const LOG = `${CACHE}requests.jsonl`;
-/** Предел запросов на всю задачу: скрипт остановится сам. */
-const BUDGET = 60;
+/** Предел по журналу: 30 запросов ушло на карточки и страницы, снятые на солнце, ещё 50 — на карточки из комнаты и образцы страниц. */
+const BUDGET = 80;
 
 /* ---------- Фото ---------- */
 
@@ -50,6 +52,10 @@ export function toJpeg({ width, height, data }: RasterImage, quality: number): s
 
 export const cardOf = (name: string): Promise<CardRecognition> => cached(name, 'card', readCard);
 export const legendOf = (name: string): Promise<LegendRecognition> => cached(name, 'legend', findLegend);
+export const referenceOf = (name: string): Promise<ReferenceRecognition> => cached(name, 'reference', findReference);
+/** Умный подбор. run — метка прогона: меняйте её вместе с набором или вопросом, иначе вернётся прежний ответ. */
+export const smartOf = (name: string, run: string, request: SmartMatchRequest): Promise<SmartMatchResult> =>
+  cached(name, `smart-${run}`, (session) => matchSmart(session, request));
 
 async function cached<T>(name: string, kind: string, recognize: (session: Session, photo: RasterImage) => Promise<T>): Promise<T> {
   const file = path(`${CACHE}${name}.${kind}.json`);
