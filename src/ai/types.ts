@@ -7,7 +7,7 @@
  * Все координаты в результатах — пиксели ИСХОДНОГО изображения, переданного в функцию,
  * а не уменьшенной копии, отправленной в API.
  */
-import type { CardGrid, Quad, RasterImage } from '../core/types.ts';
+import type { CardGrid, Quad, RasterImage, Rgb } from '../core/types.ts';
 
 export const DEFAULT_MODEL = 'claude-opus-5-6';
 
@@ -67,6 +67,69 @@ export interface CardRecognition {
   usage: AiUsage;
 }
 
+/* ---------- Цветной образец и умный подбор (ТЗ FR-36, FR-37) ---------- */
+
+export interface ReferenceRecognition {
+  /**
+   * Примерная рамка самой картинки образца, без полей и полоски:
+   * [верх-лево, верх-право, низ-право, низ-лево] в ориентации картинки. Уточняет ядро.
+   * Если в кадре несколько образцов, берётся тот, что виден целиком и занимает больше места.
+   */
+  picture: Quad;
+  /** Примерная рамка полоски этого образца, порядок точек как у LegendRecognition.strip. */
+  strip: Quad;
+  /** Значки полоски в порядке чтения. Нечитаемый значок приходит как '?'. */
+  symbols: string[];
+  usage: AiUsage;
+}
+
+export interface SmartMatchCandidate {
+  markerNumber: number;
+  name: string | null;
+  rgb: Rgb;
+  /** ΔE между цветом полоски и маркером. */
+  deltaE: number;
+}
+
+export interface SmartMatchItem {
+  symbol: string;
+  /** Цвет квадрата полоски. */
+  rgb: Rgb;
+  /** Доля площади картинки под этим цветом, 0..1. */
+  share: number;
+  /** Маркеры, из которых можно выбирать. Выбирать вне списка нельзя. */
+  candidates: SmartMatchCandidate[];
+  /** Маркер, выбранный обычным подбором: отправная точка. */
+  current: number | null;
+  /** Маркер, закреплённый пользователем: менять нельзя. */
+  locked: number | null;
+}
+
+export interface SmartMatchRequest {
+  /** Выпрямленная картинка образца. */
+  picture: RasterImage;
+  /** Та же картинка, перекрашенная маркерами обычного подбора. Необязательно. */
+  currentPreview?: RasterImage;
+  items: SmartMatchItem[];
+  /** true — у каждого значка должен быть свой маркер. */
+  unique: boolean;
+}
+
+export interface SmartMatchPick {
+  symbol: string;
+  markerNumber: number;
+  /** Короткая причина простыми словами, одно предложение по-русски. Пусто, если выбор не менялся. */
+  reason: string;
+}
+
+export interface SmartMatchResult {
+  /** По одному выбору на каждый значок запроса, в том же порядке. */
+  picks: SmartMatchPick[];
+  /** Общий комментарий к картинке в одно-два предложения. null, если сказать нечего. */
+  note: string | null;
+  usage: AiUsage;
+}
+
 export type AiErrorKind =
   | 'no-key' // ключ не задан
   | 'auth' // ключ отклонён
@@ -99,6 +162,14 @@ export interface AiApi {
   recognizeLegend(image: RasterImage, context: AiContext): Promise<LegendRecognition>;
   /** Найти сетку образцов на фото карточки, прочитать номера и названия. Бросает AiError. */
   recognizeCard(image: RasterImage, context: AiContext): Promise<CardRecognition>;
+  /** Найти на фото цветной образец: рамку картинки, его полоску и значки. Бросает AiError. */
+  recognizeReference(image: RasterImage, context: AiContext): Promise<ReferenceRecognition>;
+  /**
+   * Умный подбор: выбрать маркеры так, чтобы картинка целиком смотрелась гармонично.
+   * Ответ модели проверяется: номера только из candidates, закреплённые не тронуты,
+   * при unique нет повторов. Ответ, не прошедший проверку, — AiError 'bad-output'.
+   */
+  chooseMarkers(request: SmartMatchRequest, context: AiContext): Promise<SmartMatchResult>;
   /** Проверить ключ минимальным запросом. Бросает AiError вида 'auth', 'network' и т. д. */
   checkKey(settings: AiSettings, signal?: AbortSignal): Promise<void>;
 }

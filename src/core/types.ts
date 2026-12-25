@@ -210,6 +210,44 @@ export interface MissingColor {
   nearest: Candidate | null;
 }
 
+/* ---------- Цветной образец страницы (ТЗ FR-36, FR-37) ---------- */
+
+/**
+ * Образец — маленькая цветная картинка из конца книги со своей полоской цветов рядом.
+ * Одного его снимка достаточно и для кода страницы (полоска), и для превью (картинка).
+ */
+export interface ReferenceLayout {
+  /**
+   * Рамка самой картинки, без полей и без полоски:
+   * [верх-лево, верх-право, низ-право, низ-лево] в ориентации картинки. Может быть неточной.
+   */
+  picture: Quad;
+  /** Полоска цветов образца. Квадраты в ней стоят раздельно. */
+  strip: LegendStrip;
+}
+
+/** Значение в ReferenceAnalysis.classes для незакрашенной бумаги. */
+export type PaperClass = 255;
+
+export interface ReferenceAnalysis {
+  /** Квадраты полоски образца с измеренными цветами, как у обычной легенды. */
+  legend: LegendDetection;
+  /** Выпрямленная картинка образца, уменьшенная до заданной длинной стороны. */
+  picture: RasterImage;
+  /**
+   * Для каждого пикселя picture — индекс квадрата легенды, к цвету которого он относится,
+   * или 255 для бумаги. Длина picture.width * picture.height, по строкам.
+   */
+  classes: Uint8Array;
+  /** Доля площади картинки по каждому квадрату легенды. Вместе с paperShare даёт 1. */
+  shares: number[];
+  paperShare: number;
+  /** neighbours[i][j] — какая доля границ цвета i приходится на цвет j (0..1). */
+  neighbours: number[][];
+  /** false — разбор сомнителен: слишком много пикселей далеко от любого цвета полоски. */
+  confident: boolean;
+}
+
 /* ---------- Функции, которые экспортирует src/core/index.ts ---------- */
 
 export interface CoreApi {
@@ -242,4 +280,16 @@ export interface CoreApi {
   missingColors(pages: PageLegend[], markers: MarkerColor[]): MissingColor[];
   /** Словесное описание оттенка по-русски простыми словами. */
   describeColor(lab: Lab): string;
+
+  /**
+   * Разобрать снимок цветного образца: найти квадраты его полоски, выпрямить картинку
+   * и отнести каждый её пиксель к одному из цветов полоски или к бумаге.
+   * maxSide — длинная сторона выпрямленной картинки, по умолчанию 600.
+   */
+  analyzeReference(image: RasterImage, layout: ReferenceLayout, maxSide?: number): ReferenceAnalysis;
+  /**
+   * Превью: каждый цвет полоски закрашивается переданным цветом маркера (по индексу квадрата).
+   * null — оставить этот цвет как на образце. Бумага остаётся бумагой, тонкие контуры сохраняются.
+   */
+  renderPreview(analysis: ReferenceAnalysis, colors: (Rgb | null)[]): RasterImage;
 }
