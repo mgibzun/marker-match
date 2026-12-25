@@ -12,3 +12,6 @@ samples/
 # Временные файлы прогонов
 out/
 *.log
+
+# Кэш Python
+__pycache__/
