@@ -1,13 +1,15 @@
 /** IndexedDB без библиотек. Экраны обращаются к данным только через эти функции. */
 import { isDemo } from '../app/demo.ts';
+import type { BookPalettes } from '../core/index.ts';
 import { cardOneLayout } from './card-one.ts';
 import { now } from './types.ts';
 import type { Book, Draft, MarkerSet, PageResult, ReadyMemory } from './types.ts';
 
 /** Демонстрация живёт в своей базе и не трогает настоящие данные. */
 const DB_NAME = isDemo ? 'marker-match-demo' : 'marker-match';
-const DB_VERSION = 1;
-const STORES = ['sets', 'books', 'pages', 'kv'] as const;
+/** Версия 2 добавила palettes. Новые хранилища создаются рядом с прежними, данные остаются на месте. */
+const DB_VERSION = 2;
+const STORES = ['sets', 'books', 'pages', 'kv', 'palettes'] as const;
 type StoreName = (typeof STORES)[number];
 
 const MAIN_SET = 'main';
@@ -85,10 +87,11 @@ export async function saveSet(set: MarkerSet): Promise<void> {
 }
 
 /** Поставить набор целиком, как есть: готовый с сайта или из файла. Библиотеку не трогает. */
-export async function installSet(set: MarkerSet, ready: ReadyMemory): Promise<void> {
-  await transact(['sets', 'kv'], 'readwrite', (store) => {
+export async function installSet(set: MarkerSet, ready: ReadyMemory, palettes: BookPalettes[] = []): Promise<void> {
+  await transact(['sets', 'kv', 'palettes'], 'readwrite', (store) => {
     store('sets').put({ ...set, id: MAIN_SET });
     store('kv').put(ready, READY);
+    for (const book of palettes) store('palettes').put(book);
   });
 }
 
@@ -154,14 +157,36 @@ export async function saveDraft(draft: Draft | null): Promise<void> {
   await transact(['kv'], 'readwrite', (store) => void (draft ? store('kv').put(draft, DRAFT) : store('kv').delete(DRAFT)));
 }
 
+/* ---------- Палитры книг: цвета страниц из файла (ТЗ FR-40) ---------- */
+
+export const listPalettes = async (): Promise<BookPalettes[]> => {
+  const palettes = await transact<BookPalettes[]>(['palettes'], 'readonly', (store) => store('palettes').getAll());
+  return palettes.sort((a, b) => a.title.localeCompare(b.title, 'ru', { numeric: true }));
+};
+
+/** Прежние палитры с тем же id заменяются. */
+export async function savePalettes(book: BookPalettes): Promise<void> {
+  await transact(['palettes'], 'readwrite', (store) => void store('palettes').put(book));
+  void navigator.storage?.persist?.().catch(() => false);
+}
+
+export async function deletePalettes(id: string): Promise<void> {
+  await transact(['palettes'], 'readwrite', (store) => void store('palettes').delete(id));
+}
+
 /* ---------- Замена всех данных (импорт) ---------- */
 
-export async function replaceAll(data: { set: MarkerSet; books: Book[]; pages: PageResult[] }, ready: ReadyMemory): Promise<void> {
+/** Всё, кроме палитр, стирается. Палитры не правят руками, терять их незачем: из файла они добавляются к прежним. */
+export async function replaceAll(
+  data: { set: MarkerSet; books: Book[]; pages: PageResult[]; palettes?: BookPalettes[] },
+  ready: ReadyMemory,
+): Promise<void> {
   await transact([...STORES], 'readwrite', (store) => {
-    for (const name of STORES) store(name).clear();
+    for (const name of STORES) if (name !== 'palettes') store(name).clear();
     store('sets').put({ ...data.set, id: MAIN_SET });
     store('kv').put(ready, READY);
     for (const book of data.books) store('books').put(book);
     for (const page of data.pages) store('pages').put(page);
+    for (const book of data.palettes ?? []) store('palettes').put(book);
   });
 }

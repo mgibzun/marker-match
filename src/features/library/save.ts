@@ -11,15 +11,34 @@ interface Place {
   page: string;
 }
 
-function askPlace(books: Book[], initial: { bookId?: string; page?: string }): Promise<Place | undefined> {
+/** Известное заранее. title — книга без bookId: ищем её по названию, а если такой нет, предлагаем завести. */
+interface Initial {
+  bookId?: string;
+  title?: string;
+  page?: string;
+}
+
+const sameTitle = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+function askPlace(books: Book[], initial: Initial): Promise<Place | undefined> {
   const NEW = 'new';
   return sheet<Place>({ title: 'Куда сохранить', place: 'top' }, (close) => {
-    const known = books.some(({ id }) => id === initial.bookId) ? initial.bookId : books[0]?.id;
-    let chosen = known ?? NEW;
-    const title = h('input', { type: 'text', autofocus: chosen === NEW, maxlength: '80', autocomplete: 'off', enterkeyhint: 'next', placeholder: 'Например, Princesses' });
+    const wanted = books.find(({ id, title: name }) => (initial.title === undefined ? id === initial.bookId : sameTitle(name, initial.title)));
+    let chosen = wanted?.id ?? (initial.title === undefined ? books[0]?.id : undefined) ?? NEW;
+    // Всё уже заполнено: клавиатура не нужна, остаётся нажать «Сохранить».
+    const ready = initial.title !== undefined && initial.page !== undefined;
+    const title = h('input', {
+      type: 'text',
+      autofocus: !ready && chosen === NEW,
+      maxlength: '80',
+      autocomplete: 'off',
+      enterkeyhint: 'next',
+      placeholder: 'Например, Princesses',
+      value: initial.title ?? '',
+    });
     const page = h('input', {
       type: 'text',
-      autofocus: chosen !== NEW,
+      autofocus: !ready && chosen !== NEW,
       maxlength: '20',
       autocomplete: 'off',
       inputmode: 'numeric',
@@ -50,7 +69,7 @@ function askPlace(books: Book[], initial: { bookId?: string; page?: string }): P
     const submit = (): void => {
       const name = title.value.trim();
       const number = page.value.trim();
-      const same = books.find((book) => book.title.toLowerCase() === name.toLowerCase());
+      const same = books.find((book) => sameTitle(book.title, name));
       const book = chosen === NEW ? (same ?? { id: newId(), title: name, createdAt: now() }) : books.find(({ id }) => id === chosen);
       if (!book?.title) {
         problem.textContent = 'Напишите название книги';
@@ -88,7 +107,11 @@ function askPlace(books: Book[], initial: { bookId?: string; page?: string }): P
 export async function savePageAs(code: PageCode, existing?: PageResult): Promise<PageResult | undefined> {
   try {
     const [books, pages] = await Promise.all([listBooks(), listPages()]);
-    const place = await askPlace(books, existing ?? { bookId: loadSettings().lastBookId });
+    const { fromBook } = code;
+    const place = await askPlace(
+      books,
+      existing ?? (fromBook ? { title: fromBook.title, page: String(fromBook.page) } : { bookId: loadSettings().lastBookId }),
+    );
     if (!place) return undefined;
     const twin = pages.find((page) => page.bookId === place.book.id && page.page === place.page && page.id !== existing?.id);
     if (twin) {
@@ -113,6 +136,7 @@ export async function savePageAs(code: PageCode, existing?: PageResult): Promise
       thumbnail,
       reference,
       smart,
+      fromBook,
     };
     await savePage(page, place.book, existing && twin ? twin.id : undefined);
     saveSettings({ lastBookId: place.book.id });

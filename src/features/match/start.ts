@@ -1,18 +1,20 @@
-/** Вкладка «Подбор»: сфотографировать полоску. */
+/** Вкладка «Подбор»: назвать страницу по номеру или сфотографировать полоску. */
 import { DEMO_PAGE } from '../../app/demo.ts';
 import { go } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
-import { loadDraft, loadSet } from '../../storage/db.ts';
+import { listPalettes, loadDraft, loadSet } from '../../storage/db.ts';
 import { h } from '../../ui/dom.ts';
 import { guideLink } from '../../ui/guide-link.ts';
 import { icon } from '../../ui/icons.ts';
 import { plural, when } from '../../ui/words.ts';
+import { byNumber, noPalettes } from '../palettes/by-number.ts';
 import { photoButtons, shootingTips } from '../photo/pick.ts';
 import { openPhoto } from './check.ts';
 import { colorStrip } from './strip.ts';
 
 export async function matchScreen(): Promise<Screen> {
-  const [set, draft] = await Promise.all([loadSet(), loadDraft()]);
+  const [set, draft, palettes] = await Promise.all([loadSet(), loadDraft(), listPalettes()]);
+  const known = palettes.length > 0;
   const screen = { title: 'Подбор', tab: 'match' } as const;
   if (!set.markers.length) {
     return {
@@ -35,8 +37,12 @@ export async function matchScreen(): Promise<Screen> {
   return {
     ...screen,
     body: [
+      // С палитрами съёмка почти не нужна, поэтому номер страницы стоит первым.
+      known && byNumber(palettes),
+      known && h('h2', null, 'Или по фото'),
       h('p', { class: 'lead' }, 'Сфотографируйте полоску с цветами на краю страницы. Приложение подскажет, каким маркером красить каждый значок.'),
       photoButtons({
+        second: known,
         cameraLabel: 'Сфотографировать полоску с цветами',
         sample: { url: DEMO_PAGE, label: 'Взять образец страницы' },
         onPhoto: openPhoto,
@@ -53,6 +59,7 @@ export async function matchScreen(): Promise<Screen> {
         ),
         icon('next'),
       ),
+      !known && noPalettes(),
       draft &&
         h(
           'section',
@@ -64,7 +71,7 @@ export async function matchScreen(): Promise<Screen> {
             h(
               'span',
               { class: 'grow' },
-              h('strong', null, plural(draft.legend.length, 'цвет', 'цвета', 'цветов')),
+              h('strong', null, draft.fromBook && `Страница ${draft.fromBook.page}, `, plural(draft.legend.length, 'цвет', 'цвета', 'цветов')),
               h('span', { class: 'hint' }, when(draft.createdAt)),
               colorStrip(draft.legend),
             ),

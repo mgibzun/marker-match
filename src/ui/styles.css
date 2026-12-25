@@ -254,6 +254,9 @@ main > * {
   font-weight: 600;
   text-align: left;
 }
+.link.danger-text {
+  color: var(--danger);
+}
 .column {
   display: flex;
   flex-direction: column;
@@ -376,6 +379,30 @@ main > * {
 }
 .strip > span {
   flex: 1;
+}
+.strip.tall {
+  height: 34px;
+  margin-top: 0;
+}
+/* Номер и кнопка в один ряд: набрал и нажал, не убирая клавиатуру. */
+.by-number .hint {
+  color: #4f615c;
+}
+.by-number-row {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+.by-number-row .button {
+  flex: 1;
+}
+.by-number-row .page-number {
+  flex: none;
+  width: 92px;
+  padding: 6px 8px;
+  font-size: 24px;
+  font-weight: 700;
+  text-align: center;
 }
 
 /* ---------- Поля ---------- */

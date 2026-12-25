@@ -73,6 +73,17 @@ export function when(iso: string): string {
   return (date.getFullYear() === today.getFullYear() ? DAY : DAY_YEAR).format(date);
 }
 
+/** Номера по возрастанию подряд идущими отрезками: «1–3, 7, 10–12». */
+export function ranges(numbers: readonly number[]): string {
+  const parts: [number, number][] = [];
+  for (const n of numbers) {
+    const last = parts[parts.length - 1];
+    if (last && n === last[1] + 1) last[1] = n;
+    else parts.push([n, n]);
+  }
+  return parts.map(([from, to]) => (from === to ? `${from}` : to === from + 1 ? `${from}, ${to}` : `${from}–${to}`)).join(', ');
+}
+
 /** «3, 5 и 7» */
 export function listed(items: readonly string[]): string {
   if (items.length < 2) return items.join('');

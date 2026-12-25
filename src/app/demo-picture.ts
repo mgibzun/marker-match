@@ -2,8 +2,9 @@
  * Рисованный «цветной образец» для демонстрации: картинка и её полоска цветов на листе бумаги.
  * Рисунок свой: иллюстрации из книг в демонстрацию и на сайт не попадают.
  * Цвета и значки те же, что у страницы из samples/, поэтому образец подходит и к ней.
+ * Для страницы выдуманной книги (demo-book.ts) он рисуется её цветами.
  */
-import type { Point, Quad } from '../core/index.ts';
+import type { Point, Quad, Rgb } from '../core/index.ts';
 
 const COLORS: Record<string, string> = {
   1: '#31332d', 2: '#525453', 3: '#8c93a1', 4: '#93c1d0', 5: '#416d80', 6: '#4b434c', 7: '#6b5c7a', 8: '#a53d5f',
@@ -28,7 +29,10 @@ export const DEMO_FRAMES = {
   strip: box(STRIP.x, STRIP.y, STRIP.step * (DEMO_SYMBOLS.length - 1) + STRIP.side, STRIP.side),
 };
 
-export function demoReferencePhoto(): Promise<Blob> {
+/** legend — цвета страницы, к которой добавляют образец. Если на ней не все значки рисунка, он остаётся обычным. */
+export function demoReferencePhoto(legend: readonly { symbol: string; rgb: Rgb }[] = []): Promise<Blob> {
+  const own = Object.fromEntries(legend.map(({ symbol, rgb }) => [symbol, `rgb(${rgb.join(' ')})`]));
+  const colors = DEMO_SYMBOLS.every((symbol) => symbol in own) ? own : COLORS;
   const canvas = document.createElement('canvas');
   canvas.width = DEMO_SIZE.width;
   canvas.height = DEMO_SIZE.height;
@@ -37,7 +41,7 @@ export function demoReferencePhoto(): Promise<Blob> {
   ctx.fillStyle = '#f4f2ee';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = COLORS[1];
+  ctx.strokeStyle = colors[1];
   ctx.lineWidth = 5;
 
   const shape = (symbol: string | null, ...points: [number, number][]): void => {
@@ -52,7 +56,7 @@ export function demoReferencePhoto(): Promise<Blob> {
     paint(symbol);
   };
   const paint = (symbol: string | null): void => {
-    ctx.fillStyle = symbol === null ? '#f4f2ee' : COLORS[symbol];
+    ctx.fillStyle = symbol === null ? '#f4f2ee' : colors[symbol];
     ctx.fill();
     ctx.stroke();
   };
@@ -107,7 +111,7 @@ export function demoReferencePhoto(): Promise<Blob> {
   ctx.textBaseline = 'middle';
   DEMO_SYMBOLS.forEach((symbol, i) => {
     const x = STRIP.x + i * STRIP.step;
-    ctx.fillStyle = COLORS[symbol];
+    ctx.fillStyle = colors[symbol];
     ctx.fillRect(x, STRIP.y, STRIP.side, STRIP.side);
     ctx.fillStyle = '#f4f2ee';
     ctx.fillText(symbol, x + STRIP.side / 2, STRIP.y + STRIP.side / 2);

@@ -2,11 +2,12 @@
  * Резервная копия: все данные одним JSON-файлом (ТЗ FR-22). Ключа в ней нет.
  * Тот же формат у набора, который поставляется с сайтом: public/data/marker-set.json.
  */
-import type { Lab, QualityFlag, Rgb } from '../core/index.ts';
-import { installSet, listBooks, listPages, loadReady, loadSet, replaceAll } from './db.ts';
+import { bookPalettesFile, parseBookPalettes } from '../core/index.ts';
+import type { BookPalettes, Lab, QualityFlag, Rgb } from '../core/index.ts';
+import { installSet, listBooks, listPages, listPalettes, loadReady, loadSet, replaceAll } from './db.ts';
 import { unpackClasses } from './class-map.ts';
 import { now } from './types.ts';
-import type { Book, CardLayout, CellColor, LegendItem, MarkerSet, PageResult, SmartMatch, StoredMarker, StoredPick, StoredReference } from './types.ts';
+import type { Book, BookSource, CardLayout, CellColor, LegendItem, MarkerSet, PageResult, SmartMatch, StoredMarker, StoredPick, StoredReference } from './types.ts';
 
 export const BACKUP_VERSION = 1;
 
@@ -17,6 +18,8 @@ export interface Backup {
   set: MarkerSet;
   books: Book[];
   pages: PageResult[];
+  /** Палитры книг. В файле «только набор» и в копиях прежних версий их нет. */
+  palettes?: BookPalettes[];
 }
 
 /** Ошибка с текстом для пользователя. */
@@ -31,17 +34,21 @@ export async function makeBackup(part: 'all' | 'set'): Promise<Backup> {
     set,
     books: part === 'all' ? await listBooks() : [],
     pages: part === 'all' ? await listPages() : [],
+    palettes: part === 'all' ? await listPalettes() : undefined,
   };
 }
 
-/** В файле только набор: книг и страниц в нём нет, поэтому библиотеку он не меняет. */
-export const isSetOnly = ({ books, pages }: Backup): boolean => !books.length && !pages.length;
+/** Содержимое файла. Палитры лежат в нём в том же виде, что и в отдельном файле палитр (ТЗ 14.2). */
+export const backupFile = (backup: Backup): string => JSON.stringify({ ...backup, palettes: backup.palettes?.map(bookPalettesFile) });
+
+/** Есть ли в файле книги и страницы. Нет — библиотеку он не меняет. */
+export const hasLibrary = ({ books, pages }: Backup): boolean => books.length > 0 || pages.length > 0;
 
 export async function restoreBackup(backup: Backup): Promise<void> {
   // Набор стал другим, поэтому прежнее «не сейчас» о готовом наборе больше не действует.
   const ready = { marks: (await loadReady()).marks };
-  if (isSetOnly(backup)) await installSet(backup.set, ready);
-  else await replaceAll(backup, ready);
+  if (hasLibrary(backup)) await replaceAll(backup, ready);
+  else await installSet(backup.set, ready, backup.palettes);
 }
 
 export interface LibraryLoss {
@@ -204,6 +211,21 @@ function smartMatch(value: unknown, size: number): SmartMatch | undefined {
   }
 }
 
+function bookSource(value: unknown): BookSource | undefined {
+  if (!isObject(value)) return undefined;
+  const { title, page: number } = value;
+  return typeof title === 'string' && typeof number === 'number' ? { title, page: number } : undefined;
+}
+
+/** Палитры можно загрузить и отдельным файлом, поэтому из-за повреждённых остальное не отвергаем. */
+function paletteList(value: unknown): BookPalettes[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((entry) => {
+    const read = parseBookPalettes(entry);
+    return 'book' in read ? [read.book] : [];
+  });
+}
+
 function page(value: unknown): PageResult {
   const raw = object(value, 'страница');
   const legend = list(raw.legend, 'цвета страницы').map((entry): LegendItem => {
@@ -224,6 +246,7 @@ function page(value: unknown): PageResult {
     thumbnail: jpeg(raw.thumbnail),
     reference: reference(raw.reference, legend.length),
     smart: smartMatch(raw.smart, legend.length),
+    fromBook: bookSource(raw.fromBook),
   };
 }
 
@@ -251,5 +274,6 @@ export function parseBackup(source: string): Backup {
     set: markerSet(raw.set),
     books,
     pages: list(raw.pages, 'страницы').map(page).filter((item) => known.has(item.bookId)),
+    palettes: paletteList(raw.palettes),
   };
 }

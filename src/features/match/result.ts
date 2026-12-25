@@ -21,6 +21,7 @@ import { choose, release, rematch, SPARES } from './matching.ts';
 import { previewBox } from './preview.ts';
 import { applySmart, findJob, finishJob, startSmart, swapSmart } from './smart.ts';
 import type { SmartAnswer } from './smart.ts';
+import { colorStrip } from './strip.ts';
 import { DRAFT_ID } from './target.ts';
 
 const MODES: { mode: MatchMode; label: string; hint: string }[] = [
@@ -56,9 +57,10 @@ export async function draftScreen(): Promise<Screen | string> {
   let latest: PageCode = code;
   return codeScreen({
     code,
-    title: 'Готовый код',
+    title: code.fromBook ? `Готовый код, стр. ${code.fromBook.page}` : 'Готовый код',
     tab: 'match',
-    back: hasWork() ? '/match/check' : '/match',
+    // У страницы по номеру проверки не было, а разобранное фото могло остаться от прежнего подбора.
+    back: hasWork() && !code.fromBook ? '/match/check' : '/match',
     save: async (next) => {
       latest = next;
       await saveDraft({ ...next, createdAt });
@@ -212,14 +214,15 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
   }
 
   function render(): void {
-    const { legend, picks, mode, thumbnail, palette } = code;
+    const { legend, picks, mode, thumbnail, palette, fromBook } = code;
     const owner = new Map(picks.map(({ markerNumber }, i) => [markerNumber, i]));
     const symbolsOf = (indexes: number[]): string => listed(indexes.map((i) => legend[i].symbol));
     const order = light ? lightFirst(code) : picks.map((_, index) => ({ index, step: null }));
     fill(
       body,
       preview?.el,
-      !preview && thumbnail && h('img', { class: 'photo-strip', src: thumbnail, alt: 'Полоска цветов с фото' }),
+      !preview && (thumbnail ? h('img', { class: 'photo-strip', src: thumbnail, alt: 'Полоска цветов с фото' }) : colorStrip(legend, true)),
+      fromBook && h('p', { class: 'hint' }, 'Цвета страницы взяты из файла, а не сняты с бумаги. Перед большим участком попробуйте маркер на полях.'),
       markers.length > 0 &&
         markers.length < SET_SIZE / 2 &&
         h('p', { class: 'note' }, `В наборе пока ${plural(markers.length, 'маркер', 'маркера', 'маркеров')} из ${SET_SIZE}. Добавьте остальные карточки, и совпадения станут точнее.`),

@@ -20,6 +20,8 @@ export interface Settings {
   codeOrder?: 'symbols' | 'light';
   /** Книга, в которую сохраняли последней. */
   lastBookId?: string;
+  /** Книга, страницу которой последней подбирали по номеру. */
+  lastPalettesId?: string;
 }
 
 export function loadSettings(): Settings {

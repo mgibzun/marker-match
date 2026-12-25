@@ -8,12 +8,14 @@ import type { Photo } from './load.ts';
 
 export interface PickOptions {
   cameraLabel: string;
+  /** Съёмка здесь — запасной путь: кнопка камеры обычная, а не главная. */
+  second?: boolean;
   /** Фото для демонстрации (?demo=1). */
   sample: { url: string | (() => Promise<Blob>); label: string };
   onPhoto: (photo: Photo) => void | Promise<void>;
 }
 
-export function photoButtons({ cameraLabel, sample, onPhoto }: PickOptions): HTMLElement {
+export function photoButtons({ cameraLabel, second, sample, onPhoto }: PickOptions): HTMLElement {
   const take = async (source: Blob | PickOptions['sample']['url']): Promise<void> => {
     let photo: Photo;
     try {
@@ -53,7 +55,7 @@ export function photoButtons({ cameraLabel, sample, onPhoto }: PickOptions): HTM
     { class: 'stack' },
     camera,
     gallery,
-    h('button', { class: 'button primary big', type: 'button', on: { click: () => camera.click() } }, icon('camera'), cameraLabel),
+    h('button', { class: second ? 'button' : 'button primary big', type: 'button', on: { click: () => camera.click() } }, icon('camera'), cameraLabel),
     h('button', { class: 'button', type: 'button', on: { click: () => gallery.click() } }, icon('image'), 'Выбрать фото'),
     isDemo && h('button', { class: 'button', type: 'button', on: { click: () => void take(sample.url) } }, sample.label),
   );

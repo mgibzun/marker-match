@@ -1,10 +1,10 @@
-/** Настройки: ключ, модель, расход, резервная копия, справка. */
+/** Настройки: ключ, модель, расход, палитры книг, резервная копия, справка. */
 import { AiError, checkKey, DEFAULT_MODEL } from '../../ai/index.ts';
 import { isDemo } from '../../app/demo.ts';
 import { refresh } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import { appVersion } from '../../app/update.ts';
-import { BackupError, isSetOnly, libraryLoss, makeBackup, parseBackup, restoreBackup } from '../../storage/backup.ts';
+import { backupFile, BackupError, hasLibrary, libraryLoss, makeBackup, parseBackup, restoreBackup } from '../../storage/backup.ts';
 import type { Backup } from '../../storage/backup.ts';
 import { loadSet } from '../../storage/db.ts';
 import { loadKey, loadSettings, saveKey, saveSettings } from '../../storage/settings.ts';
@@ -13,7 +13,9 @@ import { fill, h } from '../../ui/dom.ts';
 import type { Child } from '../../ui/dom.ts';
 import { guideLink } from '../../ui/guide-link.ts';
 import { ask, busy, oops, toast } from '../../ui/sheet.ts';
-import { plural, SMART_COST, when } from '../../ui/words.ts';
+import { listed, plural, SMART_COST, when } from '../../ui/words.ts';
+import { FILE_PROBLEMS, installPalettes, readPalettes } from '../palettes/file.ts';
+import { palettesSection } from '../palettes/section.ts';
 
 const MODELS: { id: string; label: string }[] = [
   { id: DEFAULT_MODEL, label: 'Opus 5.6 — обычный выбор' },
@@ -21,8 +23,8 @@ const MODELS: { id: string; label: string }[] = [
   { id: 'claude-fable-5-2', label: 'Fable 5.2 — вдвое дороже, для трудных фото' },
 ];
 
-export function settingsScreen(): Screen {
-  return { title: 'Настройки', tab: 'settings', body: [guideLink(), keySection(), dataSection(), helpSection()] };
+export async function settingsScreen(): Promise<Screen> {
+  return { title: 'Настройки', tab: 'settings', body: [guideLink(), keySection(), await palettesSection(), dataSection(), helpSection()] };
 }
 
 /* ---------- Ключ и модель ---------- */
@@ -158,11 +160,11 @@ function dataSection(): HTMLElement {
     'section',
     { class: 'block' },
     h('h2', null, 'Копия данных'),
-    h('p', { class: 'hint' }, 'Набор и библиотека хранятся только на этом устройстве. Сохраните копию, чтобы не потерять их или перенести на другой телефон. Ключ в копию не попадает.'),
+    h('p', { class: 'hint' }, 'Набор, библиотека и палитры книг хранятся только на этом устройстве. Сохраните копию, чтобы не потерять их или перенести на другой телефон. Ключ в копию не попадает.'),
     h('button', { class: 'button', type: 'button', on: { click: () => void exportFile('all') } }, 'Сохранить копию'),
     h('button', { class: 'button', type: 'button', on: { click: () => file.click() } }, 'Загрузить из копии'),
     h('button', { class: 'link', type: 'button', on: { click: () => void exportFile('set') } }, 'Сохранить только набор маркеров'),
-    h('p', { class: 'hint' }, 'Файл, где только набор, при загрузке меняет одни маркеры. Книги и страницы остаются.'),
+    h('p', { class: 'hint' }, 'Файл, где только набор, при загрузке меняет одни маркеры. Книги, страницы и палитры остаются.'),
     file,
   );
 }
@@ -171,7 +173,7 @@ async function exportFile(part: 'all' | 'set'): Promise<void> {
   try {
     const backup = await makeBackup(part);
     const name = part === 'all' ? `markers-${backup.exportedAt.slice(0, 10)}.json` : 'marker-set.json';
-    const file = new File([JSON.stringify(backup)], name, { type: 'application/json' });
+    const file = new File([backupFile(backup)], name, { type: 'application/json' });
     // На iPhone скачивание из приложения на домашнем экране ненадёжно, там удобнее «Поделиться».
     const apple = 'standalone' in navigator;
     if (apple && navigator.canShare?.({ files: [file] })) {
@@ -192,26 +194,46 @@ async function exportFile(part: 'all' | 'set'): Promise<void> {
 async function importFile(file: File): Promise<void> {
   let backup: Backup;
   try {
-    backup = parseBackup(await file.text());
+    const source = await file.text();
+    if (await tookPalettes(source)) return;
+    backup = parseBackup(source);
   } catch (error) {
     oops(error instanceof BackupError ? error.message : 'Не получилось прочитать файл.', error);
     return;
   }
-  const setOnly = isSetOnly(backup);
+  const everything = hasLibrary(backup);
   const yes = await ask({
-    title: setOnly ? 'Заменить набор маркеров?' : 'Заменить все данные?',
-    text: setOnly ? await aboutSet(backup) : await aboutEverything(backup),
-    yes: setOnly ? 'Заменить набор' : 'Заменить всё',
+    title: everything ? 'Заменить все данные?' : 'Заменить набор маркеров?',
+    text: [everything ? await aboutEverything(backup) : await aboutSet(backup), aboutPalettes(backup)],
+    yes: everything ? 'Заменить всё' : 'Заменить набор',
     danger: true,
   });
   if (!yes) return;
   try {
     await restoreBackup(backup);
-    toast(setOnly ? 'Набор загружен' : 'Данные загружены');
+    toast(everything ? 'Данные загружены' : 'Набор загружен');
     await refresh();
   } catch (error) {
     oops('Не получилось записать данные.', error);
   }
+}
+
+/** Вместо копии выбрали файл палитр: он ничего не заменяет, поэтому загружаем его сразу и говорим об этом. */
+async function tookPalettes(source: string): Promise<boolean> {
+  const read = readPalettes(source);
+  if ('error' in read) {
+    if (read.error === 'not-book') return false;
+    throw new BackupError(FILE_PROBLEMS[read.error]);
+  }
+  await installPalettes(read.book, 'Это файл палитр, а не копия. ');
+  await refresh();
+  return true;
+}
+
+function aboutPalettes({ palettes = [] }: Backup): Child {
+  if (!palettes.length) return null;
+  const names = listed(palettes.map(({ title }) => `«${title}»`));
+  return h('p', null, `Загрузятся и палитры ${palettes.length > 1 ? 'книг' : 'книги'} ${names}. Другие загруженные палитры останутся.`);
 }
 
 async function aboutSet(backup: Backup): Promise<Child> {
@@ -251,7 +273,7 @@ function helpSection(): HTMLElement {
       null,
       h('li', null, 'Фото уходит только в Claude API и только если введён ключ: чтобы найти полоску или цветной образец и прочитать номера. Для умного подбора туда же уходит картинка образца. Цвета приложение измеряет само, на телефоне.'),
       h('li', null, 'Без ключа фото никуда не отправляется, и приложение работает без интернета.'),
-      h('li', null, 'Набор, библиотека и ключ хранятся только на этом устройстве.'),
+      h('li', null, 'Набор, библиотека, палитры книг и ключ хранятся только на этом устройстве.'),
     ),
     version,
   );

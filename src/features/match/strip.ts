@@ -6,10 +6,11 @@ import { cutOut } from '../../ui/photo-view.ts';
 import { css } from '../../ui/words.ts';
 import type { Photo } from '../photo/load.ts';
 
-export const colorStrip = (legend: LegendItem[]): HTMLElement =>
+/** tall — вместо фото полоски над готовым кодом. */
+export const colorStrip = (legend: LegendItem[], tall = false): HTMLElement =>
   h(
     'span',
-    { class: 'strip', 'aria-hidden': 'true' },
+    { class: tall ? 'strip tall' : 'strip', 'aria-hidden': 'true' },
     legend.map(({ rgb }) => h('span', { style: { background: css(rgb) } })),
   );
 

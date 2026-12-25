@@ -24,7 +24,7 @@ export async function referenceScreen([id]: string[]): Promise<Screen | string> 
       ),
       photoButtons({
         cameraLabel: 'Сфотографировать образец',
-        sample: { url: demoReferencePhoto, label: 'Взять рисованный образец' },
+        sample: { url: () => demoReferencePhoto(target?.legend), label: 'Взять рисованный образец' },
         onPhoto: (photo) => openReferencePhoto(photo, target),
       }),
       shootingTips('Картинка и её полоска с цветами видны целиком и занимают почти весь кадр'),

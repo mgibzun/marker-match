@@ -132,6 +132,12 @@ export interface SmartMatch {
   note: string | null;
 }
 
+/** Страница в файле палитр: название книги и номер, как в файле. Книга библиотеки может называться иначе. */
+export interface BookSource {
+  title: string;
+  page: number;
+}
+
 /** Готовый код: цвета страницы и выбранные маркеры. */
 export interface PageCode {
   legend: LegendItem[];
@@ -144,6 +150,8 @@ export interface PageCode {
   thumbnail?: string;
   reference?: StoredReference;
   smart?: SmartMatch;
+  /** Цвета взяты из файла палитр книги, а не сняты (ТЗ FR-39, FR-41): откуда именно. */
+  fromBook?: BookSource;
 }
 
 export interface PageResult extends PageCode {
