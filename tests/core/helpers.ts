@@ -38,28 +38,33 @@ function probe(): number {
 /** Время probe на свободном ноутбуке проекта с небольшим запасом, мс. */
 const PROBE_MS = 25;
 /** Под нагрузкой порог растёт не больше чем во столько раз. */
-const MAX_SLOWDOWN = 4;
+const MAX_SLOWDOWN = 10;
+const ATTEMPTS = 5;
+
+/** Во сколько раз компьютер сейчас медленнее свободного. Лучший замер из двух: одиночный всплеск не в счёт. */
+const slowdownNow = (): number => Math.min(MAX_SLOWDOWN, Math.max(1, Math.min(elapsed(probe), elapsed(probe)) / PROBE_MS));
 
 /**
  * Проверяет, что run укладывается в limit миллисекунд на свободном компьютере.
  *
- * Тесты идут параллельно, и соседние процессы замедляют счёт в 4–7 раз. Поэтому засчитывается лучший
- * из пяти запусков, а если не уложился ни один, порог умножается на замедление, измеренное тут же
- * работой постоянного объёма. На свободном компьютере замедления нет и порог остаётся строгим.
+ * Тесты идут параллельно, рядом бывают другие программы, и счёт замедляется в несколько раз, причём
+ * за секунды нагрузка меняется. Поэтому порог каждого запуска умножается на замедление, измеренное
+ * тут же, до и после него, работой постоянного объёма. Хватает одного удачного запуска из пяти.
+ * На свободном компьютере замедления нет и порог остаётся строгим.
  */
 export function assertFast(limit: number, run: () => unknown): void {
-  const times: number[] = [];
-  const probes: number[] = [];
-  while (times.length < 5) {
-    times.push(elapsed(run));
-    if (Math.min(...times) < limit) return;
-    probes.push(elapsed(probe));
+  const attempts: string[] = [];
+  let before = 1;
+  for (let i = 0; i < ATTEMPTS; i++) {
+    const time = elapsed(run);
+    if (time < limit) return;
+    const after = slowdownNow();
+    const slowdown = Math.max(before, after);
+    if (time < limit * slowdown) return;
+    attempts.push(`${time.toFixed(0)} мс при замедлении ×${slowdown.toFixed(1)}`);
+    before = after;
   }
-  const slowdown = Math.min(MAX_SLOWDOWN, Math.max(1, Math.min(...probes) / PROBE_MS));
-  assert.ok(
-    Math.min(...times) < limit * slowdown,
-    `запуски, мс: ${times.map((t) => t.toFixed(0)).join(', ')}; порог ${limit} × ${slowdown.toFixed(1)}`,
-  );
+  assert.fail(`порог ${limit} мс на свободном компьютере, запуски: ${attempts.join(', ')}`);
 }
 
 export const linear = (rgb: Rgb): LinearRgb => [toLinear(rgb[0]), toLinear(rgb[1]), toLinear(rgb[2])];

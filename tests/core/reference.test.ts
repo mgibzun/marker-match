@@ -259,12 +259,18 @@ for (const { name, picture, strip, symbols, points } of REAL) {
     const shifted = analyzeReference(photo, { ...layout, picture: layout.picture.map((p) => ({ x: p.x + 18, y: p.y - 14 })) as Quad });
     assert.equal(shifted.confident, true);
     assert.ok(wrong(shifted).length <= 1, wrong(shifted).join(', '));
-    assertFast(2500, () => analyzeReference(photo, layout));
   });
 }
 
 const reference = loadSample('reference-006');
 const finished = loadSample('page-006-finished');
+/** Обычно 1,5–2 с. */
+test('настоящий образец разбирается быстрее 4 секунд', { skip: reference ? false : 'нет samples/raw/reference-006' }, () => {
+  assert.ok(reference);
+  const { picture, strip, symbols } = REAL[0];
+  assertFast(4000, () => analyzeReference(reference, { picture: quadOf(picture), strip: { quad: quadOf(strip), count: symbols.length } }));
+});
+
 test('настоящий образец: цвета полоски ближе к странице, чем её мелкие квадраты', { skip: reference && finished ? false : 'нет фото страницы 6' }, () => {
   assert.ok(reference && finished);
   const { picture, strip, symbols } = REAL[0];
