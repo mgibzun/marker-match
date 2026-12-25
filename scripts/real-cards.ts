@@ -1,6 +1,6 @@
 /** Раскрашенные карточки: измерение, деление образцов на закрашенные, пустые и сомнительные, сравнение двух снимков. */
 import { statSync } from 'node:fs';
-import { gridHomography, outlineInk } from '../src/core/card.ts';
+import { gridHomography, measureRaw, outlineInk } from '../src/core/card.ts';
 import { LINEAR_LUT } from '../src/core/color.ts';
 import type { LinearRgb } from '../src/core/color.ts';
 import { rectQuad } from '../src/core/geometry.ts';
@@ -83,8 +83,11 @@ function describe(image: RasterImage, grid: CardGrid, cell: number, measured: Me
 
 /* ---------- Чтение и измерение ---------- */
 
-/** Все четыре карточки. Единственный нечитаемый номер находится методом исключения. */
-export async function loadCards(from: readonly CardPhoto[]): Promise<Card[]> {
+/**
+ * Все четыре карточки. Единственный нечитаемый номер находится методом исключения.
+ * raw — цвета, как они вышли на снимке, без поправки тона: нужны, чтобы сравнивать сами снимки.
+ */
+export async function loadCards(from: readonly CardPhoto[], colors: 'fixed' | 'raw' = 'fixed'): Promise<Card[]> {
   const read = await Promise.all(from.map(async (card) => ({ ...card, seen: await cardOf(card.photo) })));
   const numbers = read.flatMap(({ seen }) => seen.cells.map((cell) => cell.number));
   const known = numbers.filter((n): n is number => n !== null);
@@ -97,7 +100,7 @@ export async function loadCards(from: readonly CardPhoto[]): Promise<Card[]> {
   }
   const cards = read.map(({ id, title, folder, photo, seen }): Card => {
     const image = loadPhoto(photo);
-    const measured = measureCard(image, seen.grid).cells;
+    const measured = (colors === 'raw' ? measureRaw : measureCard)(image, seen.grid).cells;
     const samples = seen.cells.map((cell, i): Sample => ({
       number: cell.number ?? missing[0],
       name: cell.name ?? '',
@@ -178,10 +181,10 @@ export function firstShots(sun: Pick<Card, 'samples'>): Shots & { image: RasterI
   const corners: CardGrid['corners'] = [{ x: 85, y: 544 }, { x: 886, y: 542 }, { x: 884, y: 850 }, { x: 82, y: 852 }];
   const { grid, refined } = refineCardGrid(image, { rows: 6, cols: 12, corners });
   if (!refined) throw new Error('Сетка первого снимка не нашлась');
-  return { image, grid, ...comparePairs(sun.samples, measureCard(image, grid).cells) };
+  return { image, grid, ...comparePairs(sun.samples, measureRaw(image, grid).cells) };
 }
 
-/* ---------- Тон снимка ---------- */
+/* ---------- Краски на страницах книги ---------- */
 
 /**
  * Краски, номер которых на странице 6 известен, измеренные прямо на странице: готовая страница в
@@ -199,39 +202,3 @@ export const PAGE_PAINTS: { number: number; where: string; lab: Lab }[] = [
   { number: 334, where: 'страница на солнце', lab: [65, 12, 32] },
   { number: 148, where: 'страница на солнце', lab: [39, 18, 22] },
 ];
-
-/** Чёрная краска на готовой странице светлее, чем на снимке карточки, примерно на столько L. На солнце её высветлял блик. */
-const BLACK_LIFT = 5;
-const TONE_KNOTS = [30, 40, 50, 60, 70, 80, 90];
-const TONE_NEAREST = 41;
-
-export interface Tone {
-  /** Светлота на снимке карточки → прибавка. */
-  knots: [level: number, lift: number][];
-  fix: (lab: Lab) => Lab;
-}
-
-/**
- * Карточки сняты в комнате на белом покрывале, и телефон поднял контраст: всё темнее бумаги вышло
- * темнее ещё на 5–13 L, и краска, и напечатанный логотип. Оттенок при этом не изменился. На страницах
- * книги такого нет, поэтому без поправки подбор давал бы слишком светлые маркеры.
- * Поправка — сглаженная разница с теми же карточками на солнце: они сходятся со страницами.
- */
-export function pageTone(room: readonly Card[], sun: readonly Card[]): Tone {
-  const before = new Map(sun.flatMap((card) => card.samples).map((sample) => [sample.number, sample]));
-  const pairs = room.flatMap((card) => card.samples).flatMap((sample) => {
-    const other = before.get(sample.number);
-    return sample.status === 'painted' && other?.status === 'painted' ? [[sample.measured.lab[0], other.measured.lab[0]]] : [];
-  });
-  const lift = (level: number): number => {
-    const near = [...pairs].sort((p, q) => Math.abs(p[0] - level) - Math.abs(q[0] - level)).slice(0, TONE_NEAREST);
-    return median(near.map(([now, then]) => then - now));
-  };
-  const knots: Tone['knots'] = [[0, BLACK_LIFT], ...TONE_KNOTS.map((level): [number, number] => [level, lift(level)]), [100, 0]];
-  const fix = ([l, a, b]: Lab): Lab => {
-    const k = Math.max(1, knots.findIndex(([level]) => l <= level));
-    const [[from, low], [to, high]] = [knots[k - 1], knots[k]];
-    return [Math.min(100, l + low + ((l - from) / (to - from)) * (high - low)), a, b];
-  };
-  return { knots, fix };
-}

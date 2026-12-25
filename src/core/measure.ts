@@ -4,6 +4,8 @@ import type { LinearRgb } from './color.ts';
 import { distance, inside, quadHomography, sampleLinear } from './geometry.ts';
 import { isGlare } from './glare.ts';
 import { clamp, median, quantile, sortedQuantile } from './stats.ts';
+import { applyTone } from './tone.ts';
+import type { Tone } from './tone.ts';
 import type { Lab, Measurement, Point, Quad, QualityFlag, RasterImage } from './types.ts';
 
 /* ---------- Пороги флагов качества, подобраны по образцам (см. out/core-report.html) ---------- */
@@ -339,8 +341,11 @@ const LIGHT_FLOOR = 0.85;
  * Флаг unpainted: пятно не отличить от бумаги. Самую бледную краску пипетка тоже может принять за
  * бумагу. Флаг glare: блик виден внутри круга. В маленьком круге блик часто выглядит ровным цветом,
  * поэтому отсутствие флага ничего не обещает.
+ *
+ * tone — поправка снимка карточки из measureCard. Без неё цвет, снятый пипеткой с карточки, окажется
+ * в другой шкале, чем остальные её образцы.
  */
-export function measurePoint(image: RasterImage, center: Point, radius: number): Measurement {
+export function measurePoint(image: RasterImage, center: Point, radius: number, tone: Tone | null = null): Measurement {
   const r = Math.max(1, radius);
   const zone: Quad = [
     { x: center.x - r, y: center.y - r },
@@ -354,7 +359,9 @@ export function measurePoint(image: RasterImage, center: Point, radius: number):
   const measured = buildMeasurement(normalizedLabs(pixels, white), white, zone);
   if (isPaperLike(measured.lab)) measured.flags.push('unpainted');
   else if (hasGlare(image, measured, white, inCircle)) measured.flags.push('glare');
-  return measured;
+  if (!tone || measured.flags.includes('unpainted')) return measured;
+  const lab = applyTone(tone, measured.lab);
+  return { ...measured, lab, rgb: labToSrgb(lab) };
 }
 
 /** Плавный перепад яркости бумаги вдоль луча. rising — от краски бумага светлеет. */

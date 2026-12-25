@@ -80,7 +80,7 @@ async function solve({ photo, number, title }: (typeof PAGES)[number]): Promise<
   const rows = first.picks.map(({ symbol, markerNumber, reason }: SmartMatchPick, i): Row => {
     const marker = markerOf(markerNumber);
     const again = second.picks[i].markerNumber;
-    return { symbol, need: labs[i], share: analysis.shares[i], marker, deltaE: deltaE2000(labs[i], marker.lab), reason, before: usual[i], other: again === markerNumber ? null : again };
+    return { symbol, need: labs[i], share: analysis.shares[i], marker, deltaE: deltaE2000(labs[i], marker.lab), reason, before: first.current[i], other: again === markerNumber ? null : again };
   });
   const missing = missingColors([{ pageId: photo, colors: labs.map((lab, i) => ({ symbol: symbols[i], lab })) }], set.markers);
   return { number, title, analysis, usual, rows, note: first.note, missing, cost: (first.usage.costUsd ?? 0) + (second.usage.costUsd ?? 0) };

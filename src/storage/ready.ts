@@ -137,7 +137,9 @@ export async function applyReady(replaceOwn: boolean): Promise<ReadyDifference |
 export function mergeReady(set: MarkerSet, ready: MarkerSet, marks: ReadonlySet<string>, replaceOwn: boolean): MarkerSet {
   const { add, renew, own } = compareReady(set, ready, marks);
   const write = new Set([...add, ...renew, ...(replaceOwn ? own : [])]);
-  const { cards, home } = mergeCards(set.cards, ready.cards, marks, replaceOwn);
+  /** Измерены отдельно: их образцы на карточках закрашены не тем, поэтому номеров там быть не должно. */
+  const apart = new Set(ready.markers.flatMap(({ number, source }) => (source || (own.includes(number) && !replaceOwn) ? [] : [number])));
+  const { cards, home } = mergeCards(set.cards, ready.cards, marks, replaceOwn, apart);
 
   /** Ячейка карточки на этом устройстве, где лежит этот номер. */
   const place = ({ number, source }: StoredMarker): StoredMarker['source'] => {
@@ -149,7 +151,9 @@ export function mergeReady(set: MarkerSet, ready: MarkerSet, marks: ReadonlySet<
   for (const marker of ready.markers) {
     if (!write.has(marker.number)) continue;
     const old = markers.get(marker.number);
-    markers.set(marker.number, { ...marker, name: marker.name ?? old?.name, enabled: old?.enabled ?? marker.enabled, source: place(marker) });
+    // Маркер из прежнего готового набора мог быть отключён там же, а не человеком: решает новый набор.
+    const enabled = old && own.includes(marker.number) ? old.enabled : marker.enabled;
+    markers.set(marker.number, { ...marker, name: marker.name ?? old?.name, enabled, source: place(marker) });
   }
 
   /** Цвет ячейки совпадает с цветом маркера, который из неё взят. */
@@ -175,6 +179,7 @@ function mergeCards(
   ready: readonly CardLayout[],
   marks: ReadonlySet<string>,
   replaceOwn: boolean,
+  apart: ReadonlySet<number>,
 ): { cards: CardLayout[]; home: Map<string, string> } {
   const cards = [...mine];
   const home = new Map<string, string>();
@@ -191,11 +196,18 @@ function mergeCards(
     home.set(theirs.id, card.id);
     if (card.rows !== theirs.rows || card.cols !== theirs.cols) continue;
     const shotByOwner = card.colors !== undefined && !marks.has(cardMark(card));
-    const cells = card.cells.map((number, i) => number ?? (card.cells.includes(theirs.cells[i]) ? null : theirs.cells[i]));
+    const cells = card.cells.map((number, i) => {
+      if (number !== null) return theirs.cells[i] === null && apart.has(number) ? null : number;
+      return card.cells.includes(theirs.cells[i]) ? null : theirs.cells[i];
+    });
     cards[index] = {
       ...card,
       cells,
-      names: cells.map((number, i) => card.names?.[i] ?? (number === theirs.cells[i] ? theirs.names?.[i] : null) ?? null),
+      names: cells.map((number, i) => {
+        const name = number === theirs.cells[i] ? (theirs.names?.[i] ?? null) : null;
+        // У образца без номера название важнее: по нему узнаётся маркер, измеренный отдельно.
+        return number === null ? (name ?? card.names?.[i] ?? null) : (card.names?.[i] ?? name);
+      }),
       ...(theirs.colors && (replaceOwn || !shotByOwner) ? { colors: theirs.colors, measuredAt: theirs.measuredAt } : {}),
     };
   }

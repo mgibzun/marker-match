@@ -1,10 +1,12 @@
 /** Карточка образцов: измерение по сетке и привязка сетки к пятнам краски (ТЗ 6.2, 6.3). */
-import { linearToLab, luminance } from './color.ts';
+import { labToSrgb, linearToLab, luminance } from './color.ts';
 import type { LinearRgb } from './color.ts';
 import { applyHomography, fitHomography, inside, isConvex, midpoint, rectQuad, sampleLinear } from './geometry.ts';
 import type { Homography } from './geometry.ts';
 import { buildMeasurement, combineSides, hasGlare, isPaperLike, normalizedLabs, paperColor, sampleZone, whiteFlags } from './measure.ts';
 import { clamp, median, quantile, smoothScattered, sortedQuantile, tukeyWeights } from './stats.ts';
+import { cardTone } from './card-print.ts';
+import { applyTone } from './tone.ts';
 import type { CardGrid, CardGridRefinement, CardMeasurement, Point, Quad, RasterImage } from './types.ts';
 
 /** Зона измерения в долях шага сетки: ширина и высота. */
@@ -62,7 +64,26 @@ export function gridHomography(grid: CardGrid): Homography | null {
   return null;
 }
 
+/**
+ * Измерить карточку. Если над сеткой видна печать карточки, светлота всех образцов приведена к одной
+ * шкале (card-print.ts), и tone — применённая поправка. null — печати не видно, цвета как на снимке.
+ */
 export function measureCard(image: RasterImage, grid: CardGrid): CardMeasurement {
+  const measured = measureRaw(image, grid);
+  const h = gridHomography(grid);
+  const tone = h && cardTone(image, h, grid.rows, grid.cols);
+  if (!tone) return measured;
+  // Пустой образец — бумага, поправлять в нём нечего.
+  const cells = measured.cells.map((cell) => {
+    if (cell.flags.includes('unpainted')) return cell;
+    const lab = applyTone(tone, cell.lab);
+    return { ...cell, lab, rgb: labToSrgb(lab) };
+  });
+  return { tone, grid, cells };
+}
+
+/** То же без поправки тона: цвета, как они вышли на этом снимке. */
+export function measureRaw(image: RasterImage, grid: CardGrid): CardMeasurement {
   const { rows, cols } = grid;
   const count = rows * cols;
   const h = gridHomography(grid) ?? fallbackHomography(image, grid);
@@ -90,7 +111,7 @@ export function measureCard(image: RasterImage, grid: CardGrid): CardMeasurement
     else if (hasGlare(image, cell, white)) cell.flags.push('glare');
     return cell;
   });
-  return { grid, cells };
+  return { tone: null, grid, cells };
 }
 
 function fallbackHomography(image: RasterImage, grid: CardGrid): Homography {

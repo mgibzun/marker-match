@@ -99,9 +99,9 @@ export function spotScreen({ title, saveLabel, back, start, save }: SpotTask): S
       if (!view) return;
       const mine = ++turn;
       const [at, radius] = [point, RADIUS / view.scale];
-      const found = await engine.measurePoint(photo.image, at, radius);
+      const found = await engine.measurePoint(photo.image, at, radius, from?.tone);
       if (mine !== turn) return;
-      result = { found, spot: circleSpot(photo, at, radius, from?.quad) };
+      result = { found, spot: circleSpot(photo, at, radius, from) };
       fill(
         panel,
         h('h2', null, from ? 'Выберите другое место' : 'Поставьте кружок на краску'),

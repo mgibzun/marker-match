@@ -54,8 +54,10 @@ export const cardOf = (name: string): Promise<CardRecognition> => cached(name, '
 export const legendOf = (name: string): Promise<LegendRecognition> => cached(name, 'legend', findLegend);
 export const referenceOf = (name: string): Promise<ReferenceRecognition> => cached(name, 'reference', findReference);
 /** Умный подбор. run — метка прогона: меняйте её вместе с набором или вопросом, иначе вернётся прежний ответ. */
-export const smartOf = (name: string, run: string, request: SmartMatchRequest): Promise<SmartMatchResult> =>
-  cached(name, `smart-${run}`, (session) => matchSmart(session, request));
+export const smartOf = (name: string, run: string, request: SmartMatchRequest): Promise<SavedSmart> =>
+  cached(name, `smart-${run}`, async (session) => ({ ...(await matchSmart(session, request)), current: request.items.map(({ current }) => current) }));
+/** current — от какого обычного подбора отталкивалась модель: в причинах она называет его прежним. */
+export type SavedSmart = SmartMatchResult & { current: (number | null)[] };
 
 async function cached<T>(name: string, kind: string, recognize: (session: Session, photo: RasterImage) => Promise<T>): Promise<T> {
   const file = path(`${CACHE}${name}.${kind}.json`);

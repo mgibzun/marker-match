@@ -3,7 +3,7 @@
  * Фото последней сохранённой карточки и фрагменты отдельных снимков живут в памяти, пока открыто приложение.
  * На устройство снимки не записываются.
  */
-import type { Lab, Point, Quad } from '../../core/index.ts';
+import type { Lab, Point, Quad, Tone } from '../../core/index.ts';
 import { cutOut } from '../../ui/photo-view.ts';
 import type { Mark } from '../../ui/photo-view.ts';
 import { cropPhoto } from '../photo/load.ts';
@@ -17,10 +17,15 @@ export interface Spot {
   point: Point;
   /** Само место: зона сетки или кружок. */
   mark: Mark;
+  /**
+   * Поправка светлоты этого фото карточки. Передаётся в каждое новое измерение по нему, иначе цвет ляжет в другую шкалу.
+   * null — это не фото карточки или печать на нём не прочитана.
+   */
+  tone: Tone | null;
 }
 
-/** Место, выбранное кружком. frame — что показывали до этого: там видна подпись образца. */
-export function circleSpot(photo: Photo, point: Point, radius: number, frame?: Quad): Spot {
+/** Место, выбранное кружком. from — что показывали до этого на том же фото: там видна подпись образца. */
+export function circleSpot(photo: Photo, point: Point, radius: number, from: Spot | null = null): Spot {
   const [w, h] = [radius * 5, radius * 3.2];
   const near: Quad = [
     { x: point.x - w, y: point.y - h },
@@ -28,7 +33,7 @@ export function circleSpot(photo: Photo, point: Point, radius: number, frame?: Q
     { x: point.x + w, y: point.y + h },
     { x: point.x - w, y: point.y + h },
   ];
-  return { photo, quad: frame && isInside(point, frame) ? frame : near, point, mark: { center: point, radius } };
+  return { photo, quad: from && isInside(point, from.quad) ? from.quad : near, point, mark: { center: point, radius }, tone: from?.tone ?? null };
 }
 
 /** Точка внутри выпуклого четырёхугольника: она по одну сторону от всех его сторон. */
@@ -47,7 +52,7 @@ export function spotPicture({ photo, quad, mark }: Spot, width = 190): HTMLCanva
 }
 
 /** Только нужный кусок фото с запасом вокруг: целые снимки каждого образца заняли бы слишком много памяти. */
-export function snippet({ photo, quad, point, mark }: Spot): Spot {
+export function snippet({ photo, quad, point, mark, tone }: Spot): Spot {
   const [xs, ys] = [quad.map(({ x }) => x), quad.map(({ y }) => y)];
   const [w, h] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
   const { part, move, scale } = cropPhoto(photo, { left: Math.min(...xs) - w, top: Math.min(...ys) - h, width: w * 3, height: h * 3 }, 800);
@@ -56,6 +61,7 @@ export function snippet({ photo, quad, point, mark }: Spot): Spot {
     quad: quad.map(move) as Quad,
     point: move(point),
     mark: 'radius' in mark ? { center: move(mark.center), radius: mark.radius * scale } : mark.map(move),
+    tone,
   };
 }
 

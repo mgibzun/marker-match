@@ -5,7 +5,7 @@ import { fill, h } from '../../ui/dom.ts';
 import { icon } from '../../ui/icons.ts';
 import { sheet, toast } from '../../ui/sheet.ts';
 import { css, inkOn, plural } from '../../ui/words.ts';
-import { doubts, skipReason } from './cards.ts';
+import { apartMarker, doubts, skipReason } from './cards.ts';
 import type { Review, SkipReason } from './cards.ts';
 
 export interface BoardOptions extends Review {
@@ -36,17 +36,18 @@ export interface Board {
 }
 
 const WHITE: Rgb = [255, 255, 255];
-const CAPTIONS: Record<SkipReason, string> = { unpainted: 'не закрашен', glare: 'блик' };
+const CAPTIONS: Record<SkipReason, string> = { unpainted: 'не закрашен', glare: 'блик', broken: 'не работает', apart: 'отдельно' };
 
 export function numbersBoard(options: BoardOptions): Board {
   const { card, set, unsure, checked, skipped } = options;
   const el = h('div', { class: 'board' });
   const listDoubts = (): Map<number, string> => doubts(card, set, options);
-  const reasonOf = (cell: number): SkipReason | null => skipReason(card.colors?.[cell]?.flags);
+  const reasonOf = (cell: number): SkipReason | null => skipReason(card, cell, set, unsure);
   const active = (): number[] => [...card.cells.keys()].filter((i) => !skipped.has(i));
   const where = (cell: number): string => `Ряд ${Math.floor(cell / card.cols) + 1}, место ${(cell % card.cols) + 1}`;
   /** Маркер из набора с тем же номером. Неуверенно прочитанный номер мог совпасть с чужим. */
-  const inSet = (cell: number): StoredMarker | undefined => (unsure.has(cell) ? undefined : set.markers.find(({ number }) => number === card.cells[cell]));
+  const inSet = (cell: number): StoredMarker | undefined =>
+    apartMarker(card, cell, set) ?? (unsure.has(cell) ? undefined : set.markers.find(({ number }) => number === card.cells[cell]));
   /** Цвет ячейки. Испорченный образец сохранённой карточки могли снять отдельно, тогда верный цвет в наборе. */
   const shown = (cell: number): Rgb => (!options.draft && reasonOf(cell) && inSet(cell)?.rgb) || (card.colors?.[cell]?.rgb ?? WHITE);
   /** Фото образца рядом с тем цветом, который с него получился. */
@@ -123,9 +124,13 @@ export function numbersBoard(options: BoardOptions): Board {
 
   /** Что попадёт в набор, а что нет и почему. */
   function summary(count: number): HTMLElement | false {
-    const out = { unpainted: 0, glare: 0 };
+    /** Номера образцов, пропущенных по этой причине. */
+    const named = (reason: SkipReason): number[] => [...skipped].flatMap((cell) => (reasonOf(cell) === reason ? (card.cells[cell] ?? inSet(cell)?.number ?? []) : []));
+    const [broken, apart] = [named('broken'), named('apart')];
+    const out = { unpainted: 0, glare: 0, broken: 0, apart: 0 };
     for (const cell of skipped) out[reasonOf(cell) ?? 'glare']++;
-    const known = [...skipped].filter(inSet).length;
+    const spoiled = [...skipped].filter((cell) => ['unpainted', 'glare'].includes(reasonOf(cell) ?? 'glare'));
+    const known = spoiled.filter(inSet).length;
     const samples = (n: number): string => plural(n, 'образец', 'образца', 'образцов');
     if (!options.draft && !skipped.size) return false;
     return h(
@@ -137,7 +142,16 @@ export function numbersBoard(options: BoardOptions): Board {
         : out.unpainted > 0 && h('p', null, `Не закрашено: ${samples(out.unpainted)}. Когда закрасите, снимите карточку ещё раз.`),
       out.glare > 0 && h('p', null, `С бликом: ${samples(out.glare)}. Такой цвет обычно светлее настоящего.`),
       known > 0 && h('p', null, `Из них уже есть в наборе: ${known}. Эти цвета останутся.`),
-      skipped.size > 0 && h('p', { class: 'hint' }, out.glare > 0 ? 'Нажмите на образец с бликом: можно выбрать место без блика или перефоткать.' : 'Если такой образец всё-таки нужен, нажмите на него.'),
+      broken.length > 0 && h('p', null, broken.length > 1 ? `Маркеры ${broken.join(', ')} не работают, закрашивать их не нужно.` : `Маркер ${broken[0]} не работает, закрашивать его не нужно.`),
+      apart.length > 0 &&
+        h(
+          'p',
+          null,
+          apart.length > 1
+            ? `Маркеры ${apart.join(', ')} измерены отдельно: их образцы здесь закрашены другой краской.`
+            : `Маркер ${apart[0]} измерен отдельно: его образец здесь закрашен другой краской.`,
+        ),
+      spoiled.length > 0 && h('p', { class: 'hint' }, out.glare > 0 ? 'Нажмите на образец с бликом: можно выбрать место без блика или перефоткать.' : 'Если такой образец всё-таки нужен, нажмите на него.'),
     );
   }
 
@@ -146,18 +160,19 @@ export function numbersBoard(options: BoardOptions): Board {
     // Цвет под бликом неверный, поэтому показываем его бледным.
     const pale = rgb.map((v) => Math.round(255 - (255 - v) * 0.3)) as Rgb;
     const known = inSet(cell);
-    const caption = known ? 'уже есть' : CAPTIONS[reason];
+    const label = number ?? known?.number;
+    const caption = known && reason !== 'apart' ? 'уже есть' : CAPTIONS[reason];
     return h(
       'button',
       {
         type: 'button',
         class: 'cell off',
         style: known ? { background: css(known.rgb), color: inkOn(known.rgb) } : { background: reason === 'glare' ? css(pale) : 'transparent' },
-        'aria-label': `${where(cell)}: ${number ?? 'без номера'}, ${CAPTIONS[reason]}, ${known ? 'цвет уже есть в наборе' : 'в набор не попадёт'}`,
+        'aria-label': `${where(cell)}: ${label ?? 'без номера'}, ${reason === 'apart' ? 'измерен отдельно' : CAPTIONS[reason]}, ${known ? 'цвет уже есть в наборе' : 'в набор не попадёт'}`,
         'data-cell': cell,
         on: { click: () => void edit([cell], cell, true) },
       },
-      number,
+      label,
       h('small', null, caption),
     );
   }
@@ -166,7 +181,9 @@ export function numbersBoard(options: BoardOptions): Board {
   function explain(cell: number): string | null {
     const reason = skipped.has(cell) ? reasonOf(cell) : null;
     if (!reason) return null;
+    if (reason === 'apart') return `Этот образец закрашен другой краской, поэтому маркер ${inSet(cell)?.number} измерен отдельно. С карточки его цвет не берём.`;
     const outcome = inSet(cell) ? 'в наборе останется прежний' : 'в набор он не попадёт';
+    if (reason === 'broken') return `Этот маркер не работает: ${outcome}. Если купили новый, образец можно добавить.`;
     return reason === 'glare' ? `Похоже на блик: цвет светлее настоящего, ${outcome}.` : `Похоже на чистую бумагу. Такой цвет не нужен: ${outcome}.`;
   }
 
@@ -210,16 +227,34 @@ export function numbersBoard(options: BoardOptions): Board {
         if (card.names) card.names[at] = null;
         options.onChange();
       };
+      /** Проверенный номер. Образец нерабочего маркера пропускается сам, а с исправленным номером возвращается. */
+      const settle = (at: number, number: number | null): void => {
+        const before = reasonOf(at);
+        write(at, number);
+        // У пропущенного образца номер не обязателен: пустой ещё спросим, если его решат добавить.
+        if (!skipped.has(at) || number !== null) {
+          checked.add(at);
+          unsure.delete(at);
+        }
+        const after = reasonOf(at);
+        if (after === before) return;
+        if (after === 'broken') skipped.add(at);
+        else if (after === null && (before === 'broken' || before === 'apart')) skipped.delete(at);
+      };
+      const typed = (): number | null => (/^\d+$/.test(input.value) ? Number(input.value) : null);
+      const isApart = (): boolean => skipped.has(cell()) && reasonOf(cell()) === 'apart';
       /** Последовательность номеров до конца ряда: на карточках они часто идут подряд. */
       const rest = (): number => card.cols - 1 - (cell() % card.cols);
 
       function show(): void {
         const at = cell();
-        const number = card.cells[at];
+        const number = card.cells[at] ?? (isApart() ? inSet(at)?.number : null) ?? null;
         caption.textContent = where(at);
         const pair = compare(at);
         fill(sample, pair);
         another.hidden = pair.classList.contains('alone');
+        // Пока карточка не сохранена, мерить на ней чужую краску незачем.
+        measuring.hidden = options.draft && isApart();
         note.textContent = explain(at) ?? '';
         note.hidden = !note.textContent;
         add.hidden = !skipped.has(at);
@@ -244,12 +279,9 @@ export function numbersBoard(options: BoardOptions): Board {
         series.textContent = `Дальше по порядку: ${number + 1}…${number + rest()} до конца ряда`;
       }
       function accept(): void {
-        const at = cell();
-        write(at, /^\d+$/.test(input.value) ? Number(input.value) : null);
-        // У пропущенного образца номер не обязателен: пустой ещё спросим, если его решат добавить.
-        if (skipped.has(at) && card.cells[at] === null) return;
-        checked.add(at);
-        unsure.delete(at);
+        // Номер отдельно измеренного маркера здесь только показан: с ним пересъёмка взяла бы цвет чужой краски.
+        if (isApart() && typed() === inSet(cell())?.number) return;
+        settle(cell(), typed());
       }
       function leave(): void {
         if (place >= cells.length) close();
@@ -268,12 +300,10 @@ export function numbersBoard(options: BoardOptions): Board {
         return true;
       }
       function include(): void {
-        accept();
-        if (needNumber()) return;
         const at = cell();
+        settle(at, typed());
+        if (needNumber()) return;
         setSkipped(at, false);
-        checked.add(at);
-        unsure.delete(at);
         toast(`Маркер ${card.cells[at]} попадёт в набор`);
         place++;
         leave();
@@ -286,18 +316,14 @@ export function numbersBoard(options: BoardOptions): Board {
       function remeasure(how: Remeasure): void {
         accept();
         // Цвет сохранённой карточки записывается сразу в набор, а там без номера нельзя.
-        if (!options.draft && needNumber()) return;
+        if (!options.draft && !isApart() && needNumber()) return;
         close({ cell: cell(), how });
       }
       function fillRow(): void {
         const from = Number(input.value);
         accept();
         const [at, count] = [cell(), rest()];
-        for (let k = 1; k <= count; k++) {
-          write(at + k, from + k);
-          checked.add(at + k);
-          unsure.delete(at + k);
-        }
+        for (let k = 1; k <= count; k++) settle(at + k, from + k);
         // Следующая ячейка — уже за концом ряда.
         while (place < cells.length && cells[place] <= at + count) place++;
         leave();

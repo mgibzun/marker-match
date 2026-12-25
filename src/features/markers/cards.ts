@@ -1,8 +1,7 @@
 /** Действия с карточками образцов без экрана: раскладка, сомнительные номера, перенос цветов в набор. */
 import type { CardCellRecognition } from '../../ai/index.ts';
-import type { QualityFlag } from '../../core/index.ts';
 import { CARD_ONE_ID, DEFAULT_COLS, DEFAULT_ROWS, nextCardTitle } from '../../storage/card-one.ts';
-import { newId, now, NUMBER_MAX, NUMBER_MIN } from '../../storage/types.ts';
+import { BROKEN_NUMBERS, newId, now, NUMBER_MAX, NUMBER_MIN } from '../../storage/types.ts';
 import type { CardLayout, CellColor, MarkerSet, StoredMarker } from '../../storage/types.ts';
 
 export function newCard(set: MarkerSet): CardLayout {
@@ -28,17 +27,38 @@ export function resizeCard(card: CardLayout, rows: number, cols: number): CardLa
 
 /* ---------- Образцы, которые не стоит брать в набор ---------- */
 
-/** Почему образец по умолчанию не попадает в набор: вместо краски бумага или цвет испорчен бликом. */
-export type SkipReason = 'unpainted' | 'glare';
+/**
+ * Почему образец по умолчанию не попадает в набор: вместо краски бумага, цвет испорчен бликом,
+ * маркер не работает (broken) или образец закрашен другой краской, а сам маркер измерен отдельно (apart).
+ */
+export type SkipReason = 'unpainted' | 'glare' | 'broken' | 'apart';
 
-export const skipReason = (flags: readonly QualityFlag[] = []): SkipReason | null =>
-  flags.includes('unpainted') ? 'unpainted' : flags.includes('glare') ? 'glare' : null;
+/** unsure — номера, прочитанные неуверенно: по ним решать, что маркер не работает, рано. */
+export function skipReason(card: CardLayout, cell: number, set: MarkerSet, unsure?: ReadonlySet<number>): SkipReason | null {
+  const [number, flags] = [card.cells[cell], card.colors?.[cell]?.flags ?? []];
+  if (apartMarker(card, cell, set)) return 'apart';
+  if (number !== null && BROKEN_NUMBERS.includes(number) && !unsure?.has(cell)) return 'broken';
+  return flags.includes('unpainted') ? 'unpainted' : flags.includes('glare') ? 'glare' : null;
+}
 
-/** Образцы сохранённой карточки, которые так и не попали в набор: их нужно закрасить или переснять. */
+/**
+ * Маркер, чей образец на карточке закрашен не им. Номера у такого образца нет, осталось только название:
+ * по нему и находим маркер, измеренный отдельно.
+ */
+export function apartMarker({ cells, names }: CardLayout, cell: number, { markers }: MarkerSet): StoredMarker | null {
+  const name = cells[cell] === null && names?.[cell];
+  return (name && markers.find((marker) => marker.name === name && !marker.source && !cells.includes(marker.number))) || null;
+}
+
+/** Образцы сохранённой карточки, которые не попали в набор. */
 export function leftOut(card: CardLayout, set: MarkerSet): Set<number> {
   const known = new Set<number | null>(set.markers.map(({ number }) => number));
-  return new Set((card.colors ?? []).flatMap(({ flags }, i) => (skipReason(flags) && !known.has(card.cells[i]) ? [i] : [])));
+  return new Set((card.colors ?? []).flatMap((_, i) => (skipReason(card, i, set) && !known.has(card.cells[i]) ? [i] : [])));
 }
+
+/** Из них те, что ещё нужно закрасить или переснять. */
+export const toShoot = (card: CardLayout, set: MarkerSet): Set<number> =>
+  new Set([...leftOut(card, set)].filter((i) => !['broken', 'apart'].includes(skipReason(card, i, set) ?? '')));
 
 /** Дописать прочитанные номера туда, где их не хватает: пока образец не закрашен, номера у него не спрашивают. */
 export function fillNumbers(card: CardLayout, places: ReadonlySet<number>, seen: readonly CardCellRecognition[]): CardLayout {

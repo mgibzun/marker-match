@@ -1,11 +1,16 @@
 /** Модель данных (ТЗ, раздел 9). Всё это лежит в IndexedDB и в файле резервной копии. */
 import type { Lab, MatchMode, PickWarning, QualityFlag, Rgb } from '../core/index.ts';
 
-/** Сколько маркеров в наборе пользователя. */
-export const SET_SIZE = 288;
 /** Номера на колпачках (ТЗ, раздел 2, предположение). Номер вне диапазона — повод перепроверить, не ошибка. */
 export const NUMBER_MIN = 112;
 export const NUMBER_MAX = 399;
+/**
+ * Маркеры набора, которые не работают. Список есть только здесь: в «ещё не измерено» и «не хватает» они не входят,
+ * а их образцы на карточках по умолчанию пропускаются. Появился новый такой маркер — уберите номер отсюда.
+ */
+export const BROKEN_NUMBERS: readonly number[] = [287, 359];
+/** Сколько рабочих маркеров в наборе пользователя. */
+export const SET_SIZE = NUMBER_MAX - NUMBER_MIN + 1 - BROKEN_NUMBERS.length;
 
 export interface StoredMarker {
   number: number;
@@ -15,7 +20,7 @@ export interface StoredMarker {
   enabled: boolean;
   /** ISO-дата. */
   measuredAt: string;
-  /** Откуда взят цвет. Без cardId — измерен отдельно, пипеткой. */
+  /** Образец на карточке, с которого снят цвет. Нет — маркер измерен отдельно. */
   source?: { cardId: string; cell: number };
   quality?: QualityFlag[];
 }
@@ -31,7 +36,10 @@ export interface CardLayout {
   title: string;
   rows: number;
   cols: number;
-  /** Номера маркеров по строкам сверху вниз, слева направо. null — номер неизвестен. */
+  /**
+   * Номера маркеров по строкам сверху вниз, слева направо. null — номер неизвестен или образец закрашен
+   * не тем маркером: тогда название в names остаётся, а сам маркер измерен отдельно (apartMarker в cards.ts).
+   */
   cells: (number | null)[];
   names?: (string | null)[];
   /** Номера проверены: при пересъёмке их не нужно вводить или распознавать снова. */

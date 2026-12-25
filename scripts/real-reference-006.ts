@@ -29,7 +29,7 @@ const REFERENCE = { picture: quad(146, 163, 1326, 131, 1395, 1750, 228, 1790), s
 const FINISHED = { picture: quad(108, 32, 1386, 58, 1390, 1854, 70, 1862), strip: quad(226, 1887, 1210, 1868, 1211, 1918, 227, 1938) };
 const SUNNY_STRIP = quad(177, 1863, 1127, 1850, 1128, 1897, 178, 1910);
 
-const cards = await loadCards(SUN_CARDS);
+const cards = await loadCards(SUN_CARDS, 'raw');
 const shots = firstShots(cards[0]);
 markVeiled(shots);
 /** Код для страницы выдавался по карточкам, снятым на солнце, поэтому и набор здесь тот же. */

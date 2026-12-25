@@ -10,7 +10,7 @@ import { fill, h } from '../../ui/dom.ts';
 import { icon } from '../../ui/icons.ts';
 import { ask, sheet } from '../../ui/sheet.ts';
 import { css, inkOn, plural, qualityNotes, when } from '../../ui/words.ts';
-import { firstNumbers, leftOut } from './cards.ts';
+import { firstNumbers, toShoot } from './cards.ts';
 import { readyOffer } from './ready-offer.ts';
 import { findSpot, spotPicture } from './spots.ts';
 
@@ -20,6 +20,8 @@ let order: Order = 'number';
 export async function markersScreen(): Promise<Screen> {
   const set = await loadSet();
   const count = set.markers.length;
+  // Вместо нерабочего маркера могли купить и измерить новый.
+  const total = Math.max(SET_SIZE, count);
   const { offer, link } = readyOffer(set);
   return {
     title: 'Набор',
@@ -28,8 +30,8 @@ export async function markersScreen(): Promise<Screen> {
       h(
         'section',
         { class: 'progress' },
-        h('p', null, h('strong', null, count), ` из ${SET_SIZE} маркеров измерено`),
-        h('div', { class: 'bar' }, h('div', { style: { width: `${Math.min(100, (100 * count) / SET_SIZE)}%` } })),
+        h('p', null, h('strong', null, count), ` из ${total} маркеров измерено`),
+        h('div', { class: 'bar' }, h('div', { style: { width: `${(100 * count) / total}%` } })),
       ),
       offer,
       count === 0 && h('p', { class: 'lead' }, 'Сфотографируйте свои раскрашенные карточки, по одной. Цвета маркеров приложение возьмёт прямо с них.'),
@@ -53,7 +55,7 @@ const isLooseSafari = (): boolean => (navigator as { standalone?: boolean }).sta
 function cardLink(card: CardLayout, set: MarkerSet): HTMLElement {
   const numbers = new Set<number | null>(set.markers.map(({ number }) => number));
   const known = card.cells.filter((number) => numbers.has(number)).length;
-  const missed = leftOut(card, set).size;
+  const missed = toShoot(card, set).size;
   const state = card.measuredAt
     ? `${plural(known, 'маркер', 'маркера', 'маркеров')}, ${when(card.measuredAt)}${missed ? `. Не хватает: ${missed}` : ''}`
     : `Цвета ещё не сняты. Первый ряд: ${firstNumbers(card)}…`;
@@ -156,7 +158,8 @@ function hueStep([, a, b]: Lab): number {
 async function showMarker(marker: StoredMarker, set: MarkerSet): Promise<void> {
   const card = set.cards.find(({ id }) => id === marker.source?.cardId);
   const spot = findSpot(marker.number, marker.lab);
-  const from = (await readyNumbers(set)).has(marker.number) ? 'Из готового набора' : (card?.title ?? 'Измерен отдельно');
+  const ready = (await readyNumbers(set)).has(marker.number);
+  const from = ready ? `Из готового набора${marker.source ? '' : ', измерен отдельно от карточек'}` : (card?.title ?? 'Измерен отдельно от карточек');
   const answer = await sheet<'move' | 'shoot' | 'remove'>({ title: `Маркер ${marker.number}` }, (close) => [
     spot
       ? h(

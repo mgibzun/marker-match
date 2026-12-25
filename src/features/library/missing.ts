@@ -2,7 +2,7 @@
 import type { Screen } from '../../app/router.ts';
 import type { MissingColor } from '../../core/index.ts';
 import { listBooks, listPages, loadSet } from '../../storage/db.ts';
-import { NUMBER_MAX, NUMBER_MIN, SET_SIZE } from '../../storage/types.ts';
+import { BROKEN_NUMBERS, NUMBER_MAX, NUMBER_MIN, SET_SIZE } from '../../storage/types.ts';
 import type { MarkerSet, PageResult, StoredMarker } from '../../storage/types.ts';
 import { h } from '../../ui/dom.ts';
 import type { Child } from '../../ui/dom.ts';
@@ -49,17 +49,27 @@ export async function missingScreen([id]: string[]): Promise<Screen | string> {
   };
 }
 
-/** Неизмеренные маркеры уже куплены: их нужно докрасить на карточках, а не искать в магазине. */
+/** Неизмеренные маркеры уже куплены: их нужно докрасить на карточках, а не искать в магазине. Нерабочие сюда не входят. */
 function unmeasured({ markers }: MarkerSet): Child {
   const have = new Set(markers.map(({ number }) => number));
-  const left = Array.from({ length: NUMBER_MAX - NUMBER_MIN + 1 }, (_, i) => NUMBER_MIN + i).filter((number) => !have.has(number));
+  const left = Array.from({ length: NUMBER_MAX - NUMBER_MIN + 1 }, (_, i) => NUMBER_MIN + i).filter(
+    (number) => !have.has(number) && !BROKEN_NUMBERS.includes(number),
+  );
   if (!left.length) return null;
   const many = left.length > SET_SIZE / 2;
   return h(
     'div',
     { class: 'note' },
-    h('p', null, h('strong', null, `Ещё не измерено: ${plural(left.length, 'маркер', 'маркера', 'маркеров')} набора.`), ' Покупать их не нужно: закрасьте их образцы на карточках и снимите. Если образец уже закрашен, но на нём был блик, перефоткайте его.'),
-    left.length <= NAME_ALL && h('p', null, `Номера: ${left.join(', ')}.`),
+    h(
+      'p',
+      null,
+      h('strong', null, `Ещё не измерено: ${plural(left.length, 'маркер', 'маркера', 'маркеров')} набора.`),
+      left.length === 1
+        ? ' Покупать его не нужно: закрасьте его образец на карточке и снимите.'
+        : ' Покупать их не нужно: закрасьте их образцы на карточках и снимите.',
+      ' Если образец уже закрашен, но на нём был блик, перефоткайте его.',
+    ),
+    left.length <= NAME_ALL && h('p', null, `${left.length === 1 ? 'Номер' : 'Номера'}: ${left.join(', ')}.`),
     many &&
       h(
         'p',

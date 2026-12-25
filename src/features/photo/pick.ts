@@ -65,8 +65,8 @@ async function download(url: string): Promise<Blob> {
   return response.blob();
 }
 
-/** Памятка о съёмке (ТЗ 6.5). */
-export function shootingTips(first: string): HTMLElement {
+/** Памятка о съёмке (ТЗ 6.5). first — правила для того, что снимают сейчас. */
+export function shootingTips(...first: string[]): HTMLElement {
   return h(
     'section',
     { class: 'tips' },
@@ -75,7 +75,7 @@ export function shootingTips(first: string): HTMLElement {
       'ul',
       null,
       [
-        first,
+        ...first,
         'Не снимайте под прямым солнцем: краска бликует. Лучше в тени или днём у окна',
         'Весь лист в одном свете, без тени от руки или телефона',
         'Карточки и страницы снимайте в одинаковых условиях: на том же месте и при похожем свете',

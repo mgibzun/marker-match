@@ -74,7 +74,22 @@ export interface CardGridRefinement {
   refined: boolean;
 }
 
+/**
+ * Поправка светлоты снимка карточки по её печати (заголовок и логотип над сеткой):
+ * один и тот же маркер на разных снимках должен давать одно число.
+ * Интерфейс содержимое не разбирает: хранит рядом с фото и передаёт обратно в measurePoint.
+ */
+export interface Tone {
+  /** Светлота на снимке → сколько прибавить. По возрастанию светлоты, последний узел — бумага. */
+  knots: [level: number, lift: number][];
+}
+
 export interface CardMeasurement {
+  /**
+   * Поправка светлоты, применённая к ячейкам. null — печать не прочитана (не в кадре, закрыта,
+   * блик на логотипе, сетка не 6×12): цвета остались без поправки и могут быть сдвинуты по светлоте.
+   */
+  tone: Tone | null;
   grid: CardGrid;
   /** По строкам сверху вниз, в строке слева направо. Длина rows * cols. */
   cells: Measurement[];
@@ -264,8 +279,12 @@ export interface CoreApi {
   measureCard(image: RasterImage, grid: CardGrid): CardMeasurement;
   /** Уточнить примерную сетку (от ИИ или от руки): привязать центры к реальным пятнам краски. */
   refineCardGrid(image: RasterImage, approx: CardGrid): CardGridRefinement;
-  /** Пипетка: измерить цвет в круге с локальным белым вокруг (ТЗ FR-5). */
-  measurePoint(image: RasterImage, center: Point, radius: number): Measurement;
+  /**
+   * Пипетка: измерить цвет в круге с локальным белым вокруг (ТЗ FR-5).
+   * tone — поправка из measureCard для того же фото карточки: без неё цвет ляжет в другую шкалу.
+   * Для отдельно снятого мазка, полоски и образца поправки нет.
+   */
+  measurePoint(image: RasterImage, center: Point, radius: number, tone?: Tone | null): Measurement;
 
   /** Найти квадраты легенды внутри примерной рамки и измерить их цвета. */
   detectLegend(image: RasterImage, strip: LegendStrip): LegendDetection;

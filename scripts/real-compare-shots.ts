@@ -13,7 +13,7 @@ import { firstShots, loadCards, markVeiled, SUN_CARDS } from './real-cards.ts';
 import type { Card, Pair } from './real-cards.ts';
 import { css, escape, ink, num, writeReport } from './real-common.ts';
 
-const cards = await loadCards(SUN_CARDS);
+const cards = await loadCards(SUN_CARDS, 'raw');
 const shots = firstShots(cards[0]);
 markVeiled(shots);
 const { image: homeImage, grid: homeGrid, pairs, curve } = shots;

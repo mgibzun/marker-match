@@ -3,7 +3,8 @@ import { DEMO_CARD } from '../../app/demo.ts';
 import { go, goBack } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import type { CardRecognition } from '../../ai/index.ts';
-import type { CardGrid, Measurement, Point, Quad } from '../../core/index.ts';
+import type { CardGrid, Measurement, Point, Quad, Tone } from '../../core/index.ts';
+import { DEFAULT_COLS, DEFAULT_ROWS } from '../../storage/card-one.ts';
 import { loadSet, saveSet } from '../../storage/db.ts';
 import { now } from '../../storage/types.ts';
 import type { CardLayout, CellColor } from '../../storage/types.ts';
@@ -21,6 +22,7 @@ import { photoButtons, shootingTips } from '../photo/pick.ts';
 import { findCard } from '../photo/recognize.ts';
 import {
   agreement,
+  apartMarker,
   applyCard,
   fillNumbers,
   firstNumbers,
@@ -33,6 +35,7 @@ import {
   repeats,
   resizeCard,
   skipReason,
+  toShoot,
 } from './cards.ts';
 import type { Review } from './cards.ts';
 import { spotScreen } from './dropper.ts';
@@ -49,6 +52,8 @@ interface Work extends Review {
   corners: Quad;
   /** null — образцы ещё не найдены. */
   cells: Measurement[] | null;
+  /** Поправка светлоты этого фото по печати на карточке. null — печать не прочитана, цвета как на снимке. */
+  tone: Tone | null;
   /** false — привязать сетку к краске не вышло. */
   snapped: boolean;
   /** Что человек решил сам: ячейка → пропустить ли её. Решение переживает новое измерение. */
@@ -89,7 +94,10 @@ export async function shootScreen([id]: string[]): Promise<Screen | string> {
         sample: { url: DEMO_CARD, label: 'Взять образец карточки' },
         onPhoto: (photo) => openCard(photo, card),
       }),
-      shootingTips('Карточка занимает почти весь кадр, видны все образцы и подписи под ними'),
+      shootingTips(
+        'Карточка в кадре целиком и занимает его почти весь, видны все образцы и подписи под ними',
+        'Заголовок карточки с цветной надписью ACRYLIC тоже в кадре и без бликов: по нему приложение выравнивает светлоту',
+      ),
     ],
   };
 }
@@ -104,7 +112,7 @@ async function openCard(photo: Photo, chosen: CardLayout): Promise<void> {
     ({ card, unsure } = answer);
   }
   // В прошлый раз эти образцы не попали в набор, и номера у них могли остаться непроверенными.
-  const missed = leftOut(card, await loadSet());
+  const missed = toShoot(card, await loadSet());
   if (value && card.confirmed) {
     card = fillNumbers(card, missed, value.cells);
     unsure = new Set(value.cells.flatMap((cell, i) => (cell.unsure && missed.has(i) && cell.number === card.cells[i] ? [i] : [])));
@@ -117,6 +125,7 @@ async function openCard(photo: Photo, chosen: CardLayout): Promise<void> {
     reason,
     corners: value?.grid.corners ?? startCorners(photo),
     cells: null,
+    tone: null,
     snapped: true,
     unsure,
     // У проверенной карточки сомневаться не в чем, даже в пустых ячейках.
@@ -187,6 +196,7 @@ async function locate(snap: boolean): Promise<boolean> {
   const state = work;
   const { image } = state.photo;
   try {
+    const set = await loadSet();
     await busy('Измеряю цвета…', async () => {
       let grid: CardGrid = { corners: state.corners, rows: state.card.rows, cols: state.card.cols };
       if (snap) {
@@ -194,14 +204,23 @@ async function locate(snap: boolean): Promise<boolean> {
         grid = result.grid;
         state.snapped = result.refined;
       }
-      const { cells } = await engine.measureCard(image, grid);
+      const { cells, tone } = await engine.measureCard(image, grid);
+      // Места, выбранные раньше на этом же фото, переводим в ту же шкалу светлоты, что и остальные образцы.
+      for (const [i, { spot }] of state.retaken) {
+        if (spot.photo !== state.photo || !('radius' in spot.mark)) continue;
+        const { lab, rgb, flags } = await engine.measurePoint(image, spot.point, spot.mark.radius, tone);
+        state.retaken.set(i, { lab, rgb, flags, spot: { ...spot, tone } });
+      }
       state.corners = grid.corners;
       state.cells = cells;
+      state.tone = tone;
       state.card.colors = cells.map(({ lab, rgb, flags }, i) => {
         const own = state.retaken.get(i);
         return own ? { lab: own.lab, rgb: own.rgb, flags: own.flags } : { lab, rgb, flags };
       });
-      state.skipped = new Set(cells.flatMap(({ flags }, i) => ((state.decided.get(i) ?? skipReason(flags) !== null) ? [i] : [])));
+      state.skipped = new Set(
+        [...cells.keys()].filter((i) => state.decided.get(i) ?? skipReason(state.card, i, set, state.unsure) !== null),
+      );
     });
     return true;
   } catch (error) {
@@ -282,6 +301,7 @@ export function zonesScreen(): Screen | string {
             h('h2', null, 'Проверьте рамки'),
             !state.snapped && h('p', { class: 'note' }, 'Точно подогнать рамки к краске не получилось. Посмотрите, все ли они лежат внутри образцов.'),
             h('p', { class: 'hint' }, 'Каждая рамка должна лежать внутри своей краски. Если сетка съехала, поправьте точки в углах.'),
+            !state.tone && toneNote(state),
           ],
       !card.confirmed && [
         h('div', { class: 'field-row' }, h('span', { class: 'grow' }, 'Рядов'), stepper({ value: card.rows, min: 1, max: 20, label: 'Рядов', onChange: (rows) => resize(rows, state.card.cols) })),
@@ -293,7 +313,10 @@ export function zonesScreen(): Screen | string {
       footer,
       manual
         ? h('button', { class: 'button primary', type: 'button', on: { click: () => void find(true) } }, 'Готово, точки на местах')
-        : h('button', { class: 'button primary', type: 'button', on: { click: () => go('/markers/numbers') } }, 'Рамки на месте, дальше'),
+        : [
+            h('button', { class: 'button primary', type: 'button', on: { click: () => go('/markers/numbers') } }, 'Рамки на месте, дальше'),
+            !state.tone && isUsual(card) && h('button', { class: 'button', type: 'button', on: { click: () => go(shootPath(card)) } }, icon('camera'), 'Переснять карточку'),
+          ],
     );
   }
 
@@ -303,13 +326,34 @@ export function zonesScreen(): Screen | string {
   return {
     title: state.card.title,
     tab: 'markers',
-    back: `/markers/shoot/${state.card.confirmed || state.card.cells.some((n) => n !== null) ? state.card.id : 'new'}`,
+    back: shootPath(state.card),
     focused: true,
     body: h('div', { class: 'split' }, view.el, panel),
     footer,
     dispose: () => view.destroy(),
   };
 }
+
+/** Печать известна только у карточек обычного размера: у других светлоту не выровнять и пересъёмкой. */
+const isUsual = ({ rows, cols }: CardLayout): boolean => rows === DEFAULT_ROWS && cols === DEFAULT_COLS;
+
+/** Светлота не выровнена. Переснять или продолжить — кнопками внизу. */
+function toneNote({ card }: Work): HTMLElement {
+  return h(
+    'div',
+    { class: 'note' },
+    h(
+      'p',
+      null,
+      isUsual(card)
+        ? 'Не получилось выровнять светлоту: заголовок карточки с цветной надписью должен целиком попасть в кадр, без бликов.'
+        : `Светлоту приложение выравнивает только у карточек, где ${DEFAULT_ROWS} рядов по ${DEFAULT_COLS} образцов.`,
+    ),
+    h('p', null, 'Если продолжить, цвета могут получиться темнее или светлее настоящих.'),
+  );
+}
+
+const shootPath = ({ id, confirmed, cells }: CardLayout): string => `/markers/shoot/${confirmed || cells.some((number) => number !== null) ? id : 'new'}`;
 
 /** Точка сетки: ряд и место могут быть дробными и выходить за крайние образцы. */
 function gridPoint({ corners, card }: Work, row: number, col: number): Point {
@@ -346,7 +390,7 @@ function spotOf(state: Work, cell: number): Spot {
     gridPoint(state, row + 0.66, col - 0.56),
   ];
   const point = gridPoint(state, row, col);
-  return { photo: state.photo, quad, point, mark: state.cells?.[cell].zone ?? { center: point, radius: 1 } };
+  return { photo: state.photo, quad, point, mark: state.cells?.[cell].zone ?? { center: point, radius: 1 }, tone: state.tone };
 }
 
 export async function numbersScreen(): Promise<Screen | string> {
@@ -533,7 +577,7 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
     if (footer.hasChildNodes()) await save();
     if (footer.hasChildNodes()) return;
     visited = { cardId: id, cell };
-    go(`/markers/dropper/${card.cells[cell]}/${how}`);
+    go(`/markers/dropper/${card.cells[cell] ?? apartMarker(card, cell, set)?.number}/${how}`);
   };
   return {
     title: card.title,
