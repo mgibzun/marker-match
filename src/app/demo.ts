@@ -9,7 +9,8 @@ import type { AiUsage, CardRecognition, LegendRecognition, ReferenceRecognition,
 import { defaultSymbols } from '../core/index.ts';
 import type { RasterImage } from '../core/index.ts';
 import { cardOneLayout } from '../storage/card-one.ts';
-import { DEMO_FRAMES, DEMO_SIZE, DEMO_SYMBOLS, rough } from './demo-picture.ts';
+import { DEMO_SYMBOLS } from './demo-book.ts';
+import { DEMO_FRAMES, DEMO_SIZE, rough } from './demo-picture.ts';
 
 export const isDemo = new URLSearchParams(location.search).get('demo') === '1';
 

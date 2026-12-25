@@ -4,7 +4,9 @@
  */
 import { srgbToLab } from '../core/index.ts';
 import type { BookPalettes, Rgb } from '../core/index.ts';
-import { DEMO_SYMBOLS } from './demo-picture.ts';
+
+/** Значки рисунка по порядку полоски. */
+export const DEMO_SYMBOLS = [...'1234567890abcdefghjkmnp'];
 
 /** Цвета страниц в порядке DEMO_SYMBOLS. */
 const PAGES = [
@@ -12,6 +14,10 @@ const PAGES = [
   '2a2230 ecd07c eec4b0 e58a62 8a5278 4d3560 b0688a bd5533 dc8c3c f5d074 b5705a 6d3040 4e2432 3f2e42 8a5d4c 92485a 36261f 5f4136 c49b7c b48b44 90632f 6a4628 a57460',
   '222738 f0c866 cfdce8 36507f 5e78a4 40476e 8084b4 34706a 5fa096 ece4c6 b68d6c 88394f 5a2a42 4c372f 7a6c74 9c5262 2e2826 584640 9cb2ce bccddd 8daccb 668ab0 8d808a',
 ];
+
+/** Краски страницы для рисунка: значок → цвет CSS. */
+export const demoColors = (page: number): Record<string, string> =>
+  Object.fromEntries(PAGES[page].split(' ').map((hex, k) => [DEMO_SYMBOLS[k], `#${hex}`]));
 
 const rgbOf = (hex: string): Rgb => [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16)) as Rgb;
 

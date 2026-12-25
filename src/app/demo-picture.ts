@@ -1,18 +1,14 @@
 /**
  * Рисованный «цветной образец» для демонстрации: картинка и её полоска цветов на листе бумаги.
  * Рисунок свой: иллюстрации из книг в демонстрацию и на сайт не попадают.
- * Цвета и значки те же, что у страницы из samples/, поэтому образец подходит и к ней.
- * Для страницы выдуманной книги (demo-book.ts) он рисуется её цветами.
+ * Цвета тоже выдуманы (demo-book.ts). К уже готовому коду образец рисуется цветами этого кода,
+ * поэтому подходит к любой странице, где есть все значки рисунка.
  */
 import type { Point, Quad, Rgb } from '../core/index.ts';
+import { DEMO_SYMBOLS, demoColors } from './demo-book.ts';
 
-const COLORS: Record<string, string> = {
-  1: '#31332d', 2: '#525453', 3: '#8c93a1', 4: '#93c1d0', 5: '#416d80', 6: '#4b434c', 7: '#6b5c7a', 8: '#a53d5f',
-  9: '#c36d8c', 0: '#e2b2b0', a: '#c67f6c', b: '#7a382f', c: '#6b2926', d: '#502324', e: '#855034', f: '#663527',
-  g: '#34241e', h: '#4c352c', j: '#7d523b', k: '#d0b68a', m: '#a77c47', n: '#79542e', p: '#7f4c1f',
-};
-/** Порядок задан отдельно: ключи-цифры объект ставит по возрастанию, и «0» оказался бы первым. */
-export const DEMO_SYMBOLS = [...'1234567890abcdefghjkmnp'];
+/** Сам по себе образец — первая страница выдуманной книги. */
+const COLORS = demoColors(0);
 
 export const DEMO_SIZE = { width: 1440, height: 1920 };
 const PICTURE = { x: 190, y: 170, width: 1060, height: 1350 };
@@ -29,7 +25,7 @@ export const DEMO_FRAMES = {
   strip: box(STRIP.x, STRIP.y, STRIP.step * (DEMO_SYMBOLS.length - 1) + STRIP.side, STRIP.side),
 };
 
-/** legend — цвета страницы, к которой добавляют образец. Если на ней не все значки рисунка, он остаётся обычным. */
+/** legend — цвета кода, к которому добавляют образец. Если в нём не все значки рисунка, он остаётся обычным. */
 export function demoReferencePhoto(legend: readonly { symbol: string; rgb: Rgb }[] = []): Promise<Blob> {
   const own = Object.fromEntries(legend.map(({ symbol, rgb }) => [symbol, `rgb(${rgb.join(' ')})`]));
   const colors = DEMO_SYMBOLS.every((symbol) => symbol in own) ? own : COLORS;
