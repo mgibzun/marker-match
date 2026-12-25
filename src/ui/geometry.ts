@@ -51,3 +51,20 @@ export function isInside(quad: Quad, point: Point): boolean {
   return true;
 }
 
+
+/**
+ * Углы картинки по часовой стрелке от левого верхнего. turns — сколько раз картинку повернули:
+ * её верх может быть сбоку, если лист сняли боком.
+ */
+export function cornersFromPoints(points: readonly Point[], turns = 0): Quad {
+  const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+  const cy = points.reduce((sum, p) => sum + p.y, 0) / points.length;
+  const around = [...points].sort((p, q) => Math.atan2(p.y - cy, p.x - cx) - Math.atan2(q.y - cy, q.x - cx));
+  return around.map((_, i) => around[(i + turns) % 4]) as Quad;
+}
+
+/** Сколько поворотов в рамке, которую вернуло распознавание. */
+export function turnsOf(quad: Quad): number {
+  const [first] = quad;
+  return Math.max(0, cornersFromPoints(quad).findIndex(({ x, y }) => x === first.x && y === first.y));
+}

@@ -41,6 +41,18 @@ export async function matchScreen(): Promise<Screen> {
         sample: { url: DEMO_PAGE, label: 'Взять образец страницы' },
         onPhoto: openPhoto,
       }),
+      h(
+        'a',
+        { class: 'card-link', href: '#/match/reference/new' },
+        icon('image'),
+        h(
+          'span',
+          { class: 'grow' },
+          h('strong', null, 'Сфотографировать цветной образец'),
+          h('span', { class: 'hint' }, 'Готовая картинка этой страницы, обычно в конце книги. Покажем заранее, как получится вашими маркерами.'),
+        ),
+        icon('next'),
+      ),
       draft &&
         h(
           'section',

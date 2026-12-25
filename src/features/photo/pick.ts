@@ -9,15 +9,17 @@ import type { Photo } from './load.ts';
 export interface PickOptions {
   cameraLabel: string;
   /** Фото для демонстрации (?demo=1). */
-  sample: { url: string; label: string };
+  sample: { url: string | (() => Promise<Blob>); label: string };
   onPhoto: (photo: Photo) => void | Promise<void>;
 }
 
 export function photoButtons({ cameraLabel, sample, onPhoto }: PickOptions): HTMLElement {
-  const take = async (source: Blob | string): Promise<void> => {
+  const take = async (source: Blob | PickOptions['sample']['url']): Promise<void> => {
     let photo: Photo;
     try {
-      photo = await busy('Открываю фото…', async () => loadPhoto(typeof source === 'string' ? await download(source) : source));
+      photo = await busy('Открываю фото…', async () =>
+        loadPhoto(source instanceof Blob ? source : typeof source === 'string' ? await download(source) : await source()),
+      );
     } catch (error) {
       oops('Не получилось открыть фото. Попробуйте другое: подойдут JPEG и PNG.', error);
       return;

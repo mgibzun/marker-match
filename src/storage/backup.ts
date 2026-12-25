@@ -4,8 +4,9 @@
  */
 import type { Lab, QualityFlag, Rgb } from '../core/index.ts';
 import { installSet, listBooks, listPages, loadReady, loadSet, replaceAll } from './db.ts';
+import { unpackClasses } from './class-map.ts';
 import { now } from './types.ts';
-import type { Book, CardLayout, CellColor, LegendItem, MarkerSet, PageResult, StoredMarker, StoredPick } from './types.ts';
+import type { Book, CardLayout, CellColor, LegendItem, MarkerSet, PageResult, SmartMatch, StoredMarker, StoredPick, StoredReference } from './types.ts';
 
 export const BACKUP_VERSION = 1;
 
@@ -142,15 +143,15 @@ function markerSet(value: unknown): MarkerSet {
   };
 }
 
-function page(value: unknown): PageResult {
-  const raw = object(value, 'страница');
-  const legend = list(raw.legend, 'цвета страницы').map((entry): LegendItem => {
-    const item = object(entry, 'цвет страницы');
-    return { symbol: text(item.symbol, 'значок'), lab: lab(item.lab), rgb: rgb(item.rgb), quality: only(item.quality, FLAGS) };
-  });
+const jpeg = (value: unknown): string | undefined => {
+  const source = optionalText(value);
+  return source?.startsWith('data:image/') ? source : undefined;
+};
+
+function pickList(value: unknown, size: number): StoredPick[] {
   const indexes = (items: unknown): number[] =>
-    Array.isArray(items) ? items.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < legend.length) : [];
-  const picks = list(raw.picks, 'маркеры страницы').map((entry): StoredPick => {
+    Array.isArray(items) ? items.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < size) : [];
+  const picks = list(value, 'маркеры страницы').map((entry): StoredPick => {
     const pick = object(entry, 'маркер страницы');
     return {
       markerNumber: pick.markerNumber === null ? null : count(pick.markerNumber, 'номер маркера'),
@@ -165,8 +166,50 @@ function page(value: unknown): PageResult {
       warnings: only(pick.warnings, ['no-close-match', 'similar-to-other', 'breaks-harmony'] as const),
     };
   });
-  if (picks.length !== legend.length) bad('код страницы');
-  const thumbnail = optionalText(raw.thumbnail);
+  if (picks.length !== size) bad('код страницы');
+  return picks;
+}
+
+/** Без образца страница остаётся рабочей, поэтому повреждённый образец просто пропускаем. */
+function reference(value: unknown, size: number): StoredReference | undefined {
+  if (!isObject(value)) return undefined;
+  try {
+    const [width, height, picture] = [count(value.width, 'образец'), count(value.height, 'образец'), jpeg(value.picture)];
+    const classes = text(value.classes, 'образец');
+    const colors = list(value.colors, 'образец').map((entry) => {
+      const color = object(entry, 'образец');
+      return { lab: lab(color.lab), rgb: rgb(color.rgb) };
+    });
+    const symbols = list(value.symbols, 'образец').map((i) => (i === null || count(i, 'образец') >= size ? null : (i as number)));
+    const shares = list(value.shares, 'образец').map((share) => num(share, 'образец'));
+    if (!picture || symbols.length !== colors.length || shares.length !== colors.length || width * height > 4e6 || !unpackClasses(classes, width, height)) return undefined;
+    return { width, height, picture, classes, colors, symbols, shares, confident: value.confident !== false };
+  } catch {
+    return undefined;
+  }
+}
+
+function smartMatch(value: unknown, size: number): SmartMatch | undefined {
+  if (!isObject(value)) return undefined;
+  try {
+    const chosen = list(value.chosen, 'умный подбор').map((entry) => {
+      const { markerNumber, reason } = object(entry, 'умный подбор');
+      return { markerNumber: count(markerNumber, 'номер маркера'), reason: optionalText(reason) ?? '' };
+    });
+    if (chosen.length !== size) return undefined;
+    return { shown: value.shown === true, other: pickList(value.other, size), chosen, note: optionalText(value.note) ?? null };
+  } catch {
+    return undefined;
+  }
+}
+
+function page(value: unknown): PageResult {
+  const raw = object(value, 'страница');
+  const legend = list(raw.legend, 'цвета страницы').map((entry): LegendItem => {
+    const item = object(entry, 'цвет страницы');
+    return { symbol: text(item.symbol, 'значок'), lab: lab(item.lab), rgb: rgb(item.rgb), quality: only(item.quality, FLAGS) };
+  });
+  const picks = pickList(raw.picks, legend.length);
   return {
     id: text(raw.id, 'страница'),
     bookId: text(raw.bookId, 'книга страницы'),
@@ -177,7 +220,9 @@ function page(value: unknown): PageResult {
     mode: only([raw.mode], ['harmony', 'unique', 'nearest'] as const)[0] ?? 'harmony',
     picks,
     palette: Object.fromEntries(Object.entries(object(raw.palette, 'цвета маркеров')).map(([n, color]) => [n, rgb(color)])),
-    thumbnail: thumbnail?.startsWith('data:image/') ? thumbnail : undefined,
+    thumbnail: jpeg(raw.thumbnail),
+    reference: reference(raw.reference, legend.length),
+    smart: smartMatch(raw.smart, legend.length),
   };
 }
 

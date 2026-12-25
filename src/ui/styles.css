@@ -744,6 +744,118 @@ dialog::backdrop {
   width: 100%;
   border-radius: 6px;
 }
+/* Превью: у стоячей картинки кнопки сбоку, у лежачей снизу. */
+.preview {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0 -16px;
+  padding: 8px 16px;
+  background: var(--bg);
+}
+.preview.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Пока выбран цвет, картинка остаётся на виду над списком. */
+.preview.pinned {
+  position: sticky;
+  z-index: 2;
+  top: -4px;
+  border-bottom: 1px solid var(--line);
+}
+.preview-picture {
+  display: flex;
+  justify-content: center;
+}
+.preview canvas {
+  display: block;
+  width: auto;
+  max-width: min(56vw, 340px);
+  height: auto;
+  max-height: 38vh;
+  max-height: 38dvh;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--edge);
+  cursor: pointer;
+}
+.preview.wide canvas {
+  max-width: 100%;
+  max-height: 30vh;
+  max-height: 30dvh;
+}
+.preview-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.preview-side h2 {
+  font-size: 16px;
+}
+.preview-side .hint {
+  font-size: 14px;
+  line-height: 1.3;
+}
+.preview:not(.wide) .segments {
+  flex-direction: column;
+}
+.preview:not(.wide) .segments button {
+  min-height: 40px;
+  padding: 0 6px;
+  font-size: 14px;
+  line-height: 1.15;
+  white-space: normal;
+}
+.preview > .note {
+  grid-column: 1 / -1;
+}
+/* Под лежачей картинкой всё в один ряд, от кнопки «Крупно» остаётся значок. */
+.preview.wide .preview-side {
+  flex-flow: row wrap;
+}
+.preview.wide .preview-side > h2,
+.preview.wide .preview-side > .hint {
+  flex: 1 0 100%;
+}
+.preview.wide.pinned h2 {
+  display: none;
+}
+.preview.wide .segments {
+  flex: 1 1 0;
+}
+.preview.wide .segments button {
+  padding: 0 4px;
+}
+.preview.wide .button.small {
+  width: 52px;
+  gap: 0;
+  padding: 0;
+  font-size: 0;
+}
+.button.small {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 15px;
+}
+.enlarged .photo-view {
+  height: 58vh;
+  height: 58dvh;
+  margin: 0 -16px;
+}
+.waiting {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.waiting .spinner {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  border-width: 3px;
+  border-color: #c5dad5;
+  border-top-color: var(--accent);
+}
 .row {
   border-top: 1px solid var(--line);
   background: var(--card);
@@ -852,6 +964,9 @@ dialog::backdrop {
   padding: 0 16px 10px 56px;
   color: var(--muted);
   font-size: 14px;
+}
+.remark.why {
+  color: var(--ink);
 }
 .row.changed {
   background: var(--accent-soft);

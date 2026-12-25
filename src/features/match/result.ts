@@ -1,6 +1,7 @@
 /** Экран «Готовый код»: какой маркер для какого значка. Общий для нового подбора и сохранённой страницы. */
-import { go } from '../../app/router.ts';
+import { go, refresh } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
+import { DEFAULT_MODEL } from '../../ai/index.ts';
 import { srgbToLab } from '../../core/index.ts';
 import type { MatchMode } from '../../core/index.ts';
 import { loadDraft, loadSet, saveDraft } from '../../storage/db.ts';
@@ -12,10 +13,15 @@ import type { Child } from '../../ui/dom.ts';
 import { icon } from '../../ui/icons.ts';
 import { busy, menu, oops, toast } from '../../ui/sheet.ts';
 import type { MenuItem } from '../../ui/sheet.ts';
-import { css, gradeOf, listed, plural } from '../../ui/words.ts';
+import { css, gradeOf, listed, plural, SMART_COST } from '../../ui/words.ts';
 import { savePageAs } from '../library/save.ts';
+import { hasKey, smartObstacle } from '../photo/recognize.ts';
 import { hasWork } from './check.ts';
 import { choose, release, rematch, SPARES } from './matching.ts';
+import { previewBox } from './preview.ts';
+import { applySmart, findJob, finishJob, startSmart, swapSmart } from './smart.ts';
+import type { SmartAnswer } from './smart.ts';
+import { DRAFT_ID } from './target.ts';
 
 const MODES: { mode: MatchMode; label: string; hint: string }[] = [
   { mode: 'harmony', label: 'Оттенки сочетаются', hint: 'Обычный подбор: похожие цвета выбираются вместе, у каждого значка свой маркер' },
@@ -30,7 +36,14 @@ export interface CodeScreenOptions {
   back: string;
   /** Записать исправленный код. */
   save: (code: PageCode) => Promise<void>;
-  footer?: Child;
+  /** 'draft' или идентификатор страницы: сюда возвращаются со съёмки образца. */
+  id: string;
+  /** Под этим именем идёт умный подбор. У каждого нового подбора оно своё. */
+  jobId: string;
+  /** Запустить умный подбор самим: код только что подобран. */
+  wantSmart?: boolean;
+  /** settled — дождаться умного подбора, если он ещё идёт. */
+  footer?: (settled: () => Promise<void>) => Child;
   menu?: MenuItem[];
 }
 
@@ -38,34 +51,42 @@ export interface CodeScreenOptions {
 export async function draftScreen(): Promise<Screen | string> {
   const draft = await loadDraft();
   if (!draft) return '/match';
-  let latest: PageCode = draft;
+  // Служебные поля остаются у черновика: попав в код, wantSmart запускал бы платный запрос при каждом открытии.
+  const { createdAt, wantSmart, ...code } = draft;
+  let latest: PageCode = code;
   return codeScreen({
-    code: draft,
+    code,
     title: 'Готовый код',
     tab: 'match',
     back: hasWork() ? '/match/check' : '/match',
-    save: async (code) => {
-      latest = code;
-      await saveDraft({ ...code, createdAt: draft.createdAt });
+    save: async (next) => {
+      latest = next;
+      await saveDraft({ ...next, createdAt });
     },
-    footer: h(
-      'button',
-      {
-        class: 'button primary',
-        type: 'button',
-        on: {
-          click: () => {
-            void savePageAs(latest).then(async (page) => {
-              if (!page) return;
-              await saveDraft(null);
-              toast('Сохранено в библиотеку');
-              go(`/library/page/${page.id}`, { replace: true });
-            });
+    id: DRAFT_ID,
+    jobId: `${DRAFT_ID} ${createdAt}`,
+    wantSmart,
+    footer: (settled) =>
+      h(
+        'button',
+        {
+          class: 'button primary',
+          type: 'button',
+          on: {
+            click: () => {
+              void settled()
+                .then(() => savePageAs(latest))
+                .then(async (page) => {
+                  if (!page) return;
+                  await saveDraft(null);
+                  toast('Сохранено в библиотеку');
+                  go(`/library/page/${page.id}`, { replace: true });
+                });
+            },
           },
         },
-      },
-      'Сохранить',
-    ),
+        'Сохранить',
+      ),
   });
 }
 
@@ -77,9 +98,67 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
   let changed = new Map<number, number | null>();
   let light = loadSettings().codeOrder === 'light';
   const body = h('div', { class: 'code' });
+  const preview = code.reference && previewBox(code.reference, (index) => select(index));
+
+  /** Изменения идут по одному: ответ умного подбора может прийти посреди замены маркера. */
+  let queue: Promise<void> = Promise.resolve();
+  const inTurn = (work: () => Promise<void>): Promise<void> => (queue = queue.then(work, work));
+
+  /* ---------- Умный подбор ---------- */
+
+  type Job = NonNullable<ReturnType<typeof findJob>>;
+  let alive = true;
+  let job: Job | null = null;
+  /** Пока ответ не показан. */
+  let following: Promise<void> = Promise.resolve();
+  /** Почему показан обычный подбор. */
+  let why: string | null = null;
+
+  const follow = (next: Job): void => {
+    job = next;
+    why = null;
+    following = next.answer.then(({ value, reason }) => {
+      // Ушли с экрана: ответ подождёт, пока вернутся.
+      if (!alive || job !== next) return undefined;
+      finishJob(options.jobId, next);
+      return inTurn(async () => {
+        job = null;
+        why = reason ?? 'умный вы остановили.';
+        if (value) await showSmart(value);
+        else render();
+      });
+    });
+  };
+  const showSmart = async (answer: SmartAnswer): Promise<void> => {
+    const before = code;
+    try {
+      code = await applySmart(code, markers, answer);
+      await options.save(code);
+    } catch (error) {
+      code = before;
+      render();
+      oops('Умный подбор готов, но записать его не получилось.', error);
+      return;
+    }
+    changed = changes(before, code);
+    render();
+    toast(changed.size ? `Умный подбор готов. Изменилось: ${plural(changed.size, 'маркер', 'маркера', 'маркеров')}` : 'Умный подбор готов: обычный его устроил');
+  };
+  const runSmart = (): void => {
+    if (!code.reference) return;
+    follow(startSmart(options.jobId, code, code.reference, markers));
+    render();
+  };
+  const settled = async (): Promise<void> => {
+    const waiting = job;
+    if (waiting) await busy('Умный подбор ещё идёт…', () => following, { label: 'Сохранить, не дожидаясь', run: waiting.stop });
+    await queue;
+  };
 
   /** Пересчитать код, показать и записать. Прежний можно вернуть. */
-  const change = async (work: () => Promise<PageCode>, message: (before: PageCode, after: PageCode) => string): Promise<void> => {
+  const change = (work: () => Promise<PageCode>, message: (before: PageCode, after: PageCode) => string): Promise<void> =>
+    inTurn(() => replace(work, message));
+  const replace = async (work: () => Promise<PageCode>, message: (before: PageCode, after: PageCode) => string): Promise<void> => {
     if (!markers.length) {
       toast('В наборе нет маркеров, подбирать не из чего');
       return;
@@ -96,14 +175,15 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
     changed = changes(before, code);
     render();
     // От светлых к тёмным: с новым маркером строка могла уехать.
-    if (light) body.querySelector('.row.open')?.scrollIntoView({ block: 'nearest' });
+    if (light) showRow();
     toast(message(before, code), {
       label: 'Вернуть',
       run: () => {
         code = before;
         changed = new Map();
         render();
-        options.save(code).catch((error: unknown) => oops('Не получилось записать изменение.', error));
+        // Экран уже сменился: показанное там должно совпасть с тем, что записано.
+        options.save(code).then(() => (alive ? undefined : refresh())).catch((error: unknown) => oops('Не получилось записать изменение.', error));
       },
     });
   };
@@ -117,6 +197,20 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
       return size ? `Изменилось: ${plural(size, 'маркер', 'маркера', 'маркеров')}` : 'Маркеры остались те же';
     });
 
+  /** Открыть строку значка: его цвет выделяется и на картинке. */
+  const select = (index: number): void => {
+    opened = index;
+    render();
+    showRow();
+  };
+  function showRow(): void {
+    const row = body.querySelector<HTMLElement>('.row.open');
+    if (!row) return;
+    // Картинка закреплена вверху экрана: строка не должна уехать под неё.
+    row.style.scrollMarginTop = `${(preview?.el.offsetHeight ?? 0) + 8}px`;
+    row.scrollIntoView({ block: 'nearest' });
+  }
+
   function render(): void {
     const { legend, picks, mode, thumbnail, palette } = code;
     const owner = new Map(picks.map(({ markerNumber }, i) => [markerNumber, i]));
@@ -124,11 +218,13 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
     const order = light ? lightFirst(code) : picks.map((_, index) => ({ index, step: null }));
     fill(
       body,
-      thumbnail && h('img', { class: 'photo-strip', src: thumbnail, alt: 'Полоска цветов с фото' }),
+      preview?.el,
+      !preview && thumbnail && h('img', { class: 'photo-strip', src: thumbnail, alt: 'Полоска цветов с фото' }),
       markers.length > 0 &&
         markers.length < SET_SIZE / 2 &&
         h('p', { class: 'note' }, `В наборе пока ${plural(markers.length, 'маркер', 'маркера', 'маркеров')} из ${SET_SIZE}. Добавьте остальные карточки, и совпадения станут точнее.`),
       mode !== 'harmony' && h('p', { class: 'hint' }, `Способ подбора: ${MODES.find((item) => item.mode === mode)?.label.toLowerCase()}`),
+      smartBlock(),
       picks.length > 1 && orderSwitch(),
       light && h('p', { class: 'hint' }, 'Сначала самые светлые маркеры, в конце самые тёмные.'),
       h(
@@ -138,8 +234,10 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
           const item = picks[i];
           const open = i === opened;
           const toggle = (): void => {
-            opened = open ? -1 : i;
-            render();
+            if (open) {
+              opened = -1;
+              render();
+            } else select(i);
           };
           return h(
             'li',
@@ -154,12 +252,65 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
               h('span', { class: 'number' }, item.markerNumber ?? '—', item.locked && icon('lock')),
               item.deltaE === null ? h('span', { class: 'score' }, 'нет маркера') : score(item.deltaE),
             ),
-            remark(item, symbolsOf, changed.get(i)),
+            remark(item, symbolsOf, code.smart?.shown === true, changed.get(i)),
+            reasonOf(i) && h('p', { class: 'remark why' }, reasonOf(i)),
             open && details(item, i),
           );
         }),
       ),
     );
+    preview?.update(code, opened);
+
+    /** Почему Claude выбрал этот маркер. Если маркер уже заменили, причина не показывается. */
+    function reasonOf(index: number): string {
+      const choice = code.smart?.shown ? code.smart.chosen[index] : undefined;
+      return choice && choice.markerNumber === picks[index].markerNumber ? choice.reason : '';
+    }
+
+    function smartBlock(): Child {
+      const { smart, reference } = code;
+      if (!markers.length) return null;
+      if (job) {
+        return h(
+          'div',
+          { class: 'summary' },
+          h('div', { class: 'waiting', role: 'status' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', null, 'Claude смотрит на картинку целиком и подбирает маркеры, обычно это полминуты. Пока показан обычный подбор.')),
+          h('button', { class: 'link', type: 'button', on: { click: job.stop } }, 'Не ждать'),
+        );
+      }
+      if (smart) {
+        const option = (label: string, shown: boolean): HTMLElement =>
+          h('button', { type: 'button', 'aria-pressed': String(shown === smart.shown), on: { click: () => shown !== smart.shown && void swap() } }, label);
+        return [
+          h('div', { class: 'segments whole', role: 'group', 'aria-label': 'Чей подбор показать' }, option('Умный подбор', true), option('Обычный', false)),
+          smart.shown && smart.note && h('p', { class: 'summary' }, smart.note),
+        ];
+      }
+      if (!reference) {
+        return h(
+          'div',
+          { class: 'summary' },
+          h('p', null, 'Показан обычный подбор: для умного нужен цветной образец страницы. По нему вы и сами увидите заранее, как получится.'),
+          h('a', { class: 'button', href: `#/match/reference/${options.id}` }, icon('image'), 'Добавить образец для превью'),
+        );
+      }
+      const obstacle = smartObstacle();
+      if (obstacle) {
+        return h(
+          'div',
+          { class: 'summary' },
+          h('p', null, `Показан обычный подбор: ${obstacle.reason}`),
+          obstacle.noKey && h('a', { class: 'link', href: '#/settings' }, 'Открыть настройки'),
+        );
+      }
+      return h(
+        'div',
+        { class: 'summary' },
+        h('p', null, why ? `Показан обычный подбор: ${why}` : 'Показан обычный подбор: он знает только полоску. Claude может посмотреть на картинку целиком.'),
+        h('button', { class: 'button primary', type: 'button', on: { click: runSmart } }, 'Подобрать по всей картинке'),
+        h('p', { class: 'hint' }, loadSettings().model === DEFAULT_MODEL ? `Это ${SMART_COST}.` : 'Это платный запрос, идёт около полминуты.'),
+      );
+    }
 
     function orderSwitch(): HTMLElement {
       const option = (label: string, value: boolean): HTMLElement =>
@@ -230,12 +381,50 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
       );
     }
   }
+  /** Умный вместо обычного или наоборот. */
+  const swap = (): Promise<void> =>
+    inTurn(async () => {
+      const before = code;
+      code = swapSmart(code);
+      changed = changes(before, code);
+      render();
+      await options.save(code).catch((error: unknown) => oops('Не получилось записать изменение.', error));
+    });
+  const dropReference = async (): Promise<void> => {
+    const { reference: _, ...rest } = code;
+    job?.stop();
+    code = rest;
+    try {
+      await options.save(code);
+      await refresh();
+    } catch (error) {
+      oops('Не получилось записать изменение.', error);
+    }
+  };
+
+  // Кнопка умного подбора появляется и пропадает вместе со связью.
+  window.addEventListener('online', render);
+  window.addEventListener('offline', render);
+  const running = findJob(options.jobId);
+  if (running) follow(running);
+  else if (options.wantSmart && code.reference && markers.length && !smartObstacle()) {
+    runSmart();
+    // Отметка «запустить самим» больше не нужна: иначе при каждом открытии экрана ушёл бы новый запрос.
+    void options.save(code).catch((error: unknown) => console.warn('Подбор не записан', error));
+  }
   render();
 
   const more = (): Promise<void> =>
     menu(options.title, [
       { label: 'Подобрать заново', hint: 'По нынешнему набору. Маркеры, которые вы выбрали сами, останутся', run: () => void again() },
       ...MODES.map(({ mode, label, hint }) => ({ label, hint, current: mode === code.mode, run: () => void again(mode) })),
+      ...(code.reference
+        ? [
+            ...(code.smart && hasKey() ? [{ label: 'Умный подбор заново', hint: 'Claude ещё раз посмотрит на картинку. Это новый платный запрос', run: runSmart }] : []),
+            { label: 'Заменить цветной образец', run: () => go(`/match/reference/${options.id}`) },
+            { label: 'Убрать цветной образец', hint: 'Маркеры останутся, картинки с превью не будет', run: () => void dropReference() },
+          ]
+        : []),
       ...(options.menu ?? []),
     ]);
 
@@ -246,7 +435,12 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
     focused: options.tab === 'match',
     actions: h('button', { class: 'icon-button', type: 'button', 'aria-label': 'Ещё', on: { click: () => void more() } }, icon('more')),
     body,
-    footer: options.footer && h('div', { class: 'stack' }, options.footer),
+    footer: options.footer && h('div', { class: 'stack' }, options.footer(settled)),
+    dispose: () => {
+      alive = false;
+      window.removeEventListener('online', render);
+      window.removeEventListener('offline', render);
+    },
   };
 }
 
@@ -280,11 +474,12 @@ function score(deltaE: number): HTMLElement {
 }
 
 /** Короткое замечание под строкой. О далёком цвете уже сказано словами рядом с процентом. */
-function remark(pick: StoredPick, symbolsOf: (indexes: number[]) => string, previous?: number | null): Child {
+function remark(pick: StoredPick, symbolsOf: (indexes: number[]) => string, smart: boolean, previous?: number | null): Child {
   const notes: string[] = [];
   if (previous) notes.push(`раньше ${previous}`);
   if (pick.similar.length) notes.push(`почти как у ${pick.similar.length > 1 ? 'значков' : 'значка'} ${symbolsOf(pick.similar)}`);
-  if (pick.warnings.includes('breaks-harmony') && pick.related.length) {
+  // Умный подбор видел картинку целиком: спорить с ним по двум соседним оттенкам незачем.
+  if (!smart && pick.warnings.includes('breaks-harmony') && pick.related.length) {
     notes.push(`рядом с ${symbolsOf(pick.related)} может выбиваться`);
   }
   return notes.length > 0 && h('p', { class: 'remark' }, notes.join(' · '));

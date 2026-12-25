@@ -4,7 +4,7 @@ import { InvalidAnswer } from './answer.ts';
 import type { ImageLimits, Size } from './image.ts';
 import { FALLBACK_BETA, imageLimits, supportsEffort, supportsFallbacks, UsageMeter } from './models.ts';
 import { aborted, createTransport } from './transport.ts';
-import type { Effort, MessageRequest, MessageResponse, Transport } from './transport.ts';
+import type { Effort, ImageBlock, MessageRequest, MessageResponse, TextBlock, Transport } from './transport.ts';
 import { AiError, DEFAULT_MODEL } from './types.ts';
 import type { AiContext, AiSettings, JpegEncoder } from './types.ts';
 
@@ -56,9 +56,15 @@ export async function operate<T>(context: AiContext, work: (session: Session) =>
 
 export const modelOf = (settings: AiSettings): string => settings.model.trim() || DEFAULT_MODEL;
 
-export interface Question<T> {
-  /** Уже нужного размера: координаты в ответе — пиксели именно этого изображения. */
+export interface Shown {
   image: RasterImage;
+  /** Подпись перед картинкой. Нужна, когда их несколько. */
+  caption?: string;
+}
+
+export interface Question<T> {
+  /** Уже нужного размера. Координаты в ответе — пиксели первого изображения. */
+  images: [Shown, ...Shown[]];
   prompt: string;
   schema: object;
   effort: Effort;
@@ -67,28 +73,26 @@ export interface Question<T> {
 }
 
 export async function ask<T>(session: Session, question: Question<T>): Promise<T> {
-  const { image, prompt, schema, effort, read } = question;
+  const { images, prompt, schema, effort, read } = question;
   const { model, signal } = session;
   if (signal?.aborted) throw aborted();
-  const data = await encode(session, image);
-  if (signal?.aborted) throw aborted();
+  const content: (ImageBlock | TextBlock)[] = [];
+  for (const { image, caption } of images) {
+    if (caption) content.push({ type: 'text', text: caption });
+    const data = await encode(session, image);
+    if (signal?.aborted) throw aborted();
+    content.push({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/jpeg', data },
+      transformations: { oversized_image: 'error' },
+    });
+  }
+  content.push({ type: 'text', text: prompt });
 
   const body: MessageRequest = {
     model,
     max_tokens: MAX_TOKENS,
-    messages: [
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'image',
-            source: { type: 'base64', media_type: 'image/jpeg', data },
-            transformations: { oversized_image: 'error' },
-          },
-          { type: 'text', text: prompt },
-        ],
-      },
-    ],
+    messages: [{ role: 'user', content }],
     output_config: { format: { type: 'json_schema', schema } },
   };
   if (supportsEffort(model)) body.output_config.effort = session.effort ?? effort;
@@ -100,10 +104,11 @@ export async function ask<T>(session: Session, question: Question<T>): Promise<T
 
   let reason = '';
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    if (reason) body.messages = [{ role: 'user', content: [...content, { type: 'text', text: retryNote(reason) }] }];
     const response = await session.transport.createMessage(body, { betas, signal });
     session.meter.add(response);
     try {
-      return read(answerOf(response), image);
+      return read(answerOf(response), images[0].image);
     } catch (error) {
       if (!(error instanceof InvalidAnswer)) throw error;
       reason = error.message;
@@ -111,6 +116,10 @@ export async function ask<T>(session: Session, question: Question<T>): Promise<T
   }
   throw new AiError('bad-output', `Ответ модели не прошёл проверку (${reason}).`);
 }
+
+/** Модель не видит своего прошлого ответа, поэтому ей достаточно знать, что в нём было не так. */
+const retryNote = (reason: string): string =>
+  `An earlier answer to this question was rejected by an automatic check. The check said, in Russian: "${reason}". Answer again and avoid this problem.`;
 
 async function encode({ encodeJpeg }: Session, image: RasterImage): Promise<string> {
   try {

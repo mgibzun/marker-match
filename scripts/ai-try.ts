@@ -11,11 +11,7 @@
  * Нужны Python с Pillow и подготовленные образцы: python scripts/core-make-fixtures.py
  * Пишет out/ai-report.html — фото с наложенной рамкой и сеткой, таблицы «прочитано / ожидалось».
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readCard } from '../src/ai/card.ts';
 import { distance, unitToQuad } from '../src/ai/geometry.ts';
 import { AiError, checkKey, DEFAULT_MODEL } from '../src/ai/index.ts';
@@ -26,15 +22,8 @@ import type { Session } from '../src/ai/session.ts';
 import type { Effort, MessageResponse } from '../src/ai/transport.ts';
 import { detectLegend, refineCardGrid } from '../src/core/index.ts';
 import type { CardGrid, Point, Quad, RasterImage } from '../src/core/index.ts';
+import { describe, hasPhoto, loadPhoto, NO_KEY, readKey, root, toJpeg } from './ai-common.ts';
 
-declare global {
-  interface NodeProcess {
-    loadEnvFile(path: string): void;
-  }
-}
-
-const root = new URL('../', import.meta.url);
-const path = (name: string): string => fileURLToPath(new URL(name, root));
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'] satisfies Effort[];
 
 /* ---------- Правильные ответы ---------- */
@@ -64,13 +53,11 @@ async function main(): Promise<number> {
   if (typeof options === 'string') return stop(options, 1);
   const { tasks, model, effort, repeat } = options;
 
-  const missing = tasks.map((task) => (task === 'legend' ? PAGE : CARD)).filter((name) => !existsSync(new URL(`samples/raw/${name}.rgba`, root)));
+  const missing = tasks.map((task) => (task === 'legend' ? PAGE : CARD)).filter((name) => !hasPhoto(name));
   if (missing.length) return stop(`Нет подготовленных образцов: ${missing.join(', ')}.\nЗапустите: python scripts/core-make-fixtures.py`);
 
   const apiKey = readKey();
-  if (!apiKey) {
-    return stop('Ключа Claude API нет, прогон пропущен.\nСкопируйте .env.example в .env.local, впишите ключ в ANTHROPIC_API_KEY и запустите скрипт снова.');
-  }
+  if (!apiKey) return stop(NO_KEY);
   const settings: AiSettings = { apiKey, model };
   try {
     await checkKey(settings);
@@ -127,26 +114,9 @@ function readArguments(args: string[]): Options | string {
   return options;
 }
 
-/** Только из .env.local: ключ из окружения мог остаться от другого проекта, а запросы платные. */
-function readKey(): string {
-  const name: string = 'ANTHROPIC_API_KEY';
-  delete process.env[name];
-  try {
-    process.loadEnvFile(path('.env.local'));
-  } catch {
-    return '';
-  }
-  return process.env[name]?.trim() ?? '';
-}
-
 function stop(message: string, code = 0): number {
   console.log(message);
   return code;
-}
-
-function describe(error: unknown): string {
-  if (error instanceof AiError) return `${error.message} [${error.kind}]${error.cause instanceof Error ? ` (${error.cause.message})` : ''}`;
-  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
 /* ---------- Один прогон ---------- */
@@ -202,26 +172,6 @@ async function run<T>(settings: AiSettings, effort: Effort | undefined, name: st
     (error: unknown) => ({ result: null, error: describe(error) }),
   );
   return { name, photo, ...outcome, usage: session.meter.total(), seconds: (performance.now() - start) / 1000, sent, requests };
-}
-
-function loadPhoto(name: string): RasterImage {
-  const { width, height } = JSON.parse(readFileSync(new URL(`samples/raw/${name}.json`, root), 'utf8')) as RasterImage;
-  return { width, height, data: new Uint8Array(readFileSync(new URL(`samples/raw/${name}.rgba`, root))) };
-}
-
-/** quality — шкала canvas 0..1, у Pillow 0..100. */
-function toJpeg({ width, height, data }: RasterImage, quality: number): string {
-  const folder = mkdtempSync(join(tmpdir(), 'marker-match-'));
-  try {
-    const [source, target] = [join(folder, 'image.rgba'), join(folder, 'image.jpg')];
-    writeFileSync(source, new Uint8Array(data));
-    const args = [path('scripts/ai-jpeg.py'), source, String(width), String(height), String(Math.round(quality * 100)), target];
-    const { status, stderr, error } = spawnSync('python', args, { encoding: 'utf8' });
-    if (error || status !== 0) throw new Error(`Python с Pillow не сработал: ${error?.message ?? stderr.trim().split('\n').at(-1)}`);
-    return readFileSync(target).toString('base64');
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
 }
 
 /* ---------- Сравнение с правильными ответами ---------- */

@@ -99,7 +99,7 @@ export async function savePageAs(code: PageCode, existing?: PageResult): Promise
       });
       if (!replace) return undefined;
     }
-    const { legend, mode, picks, palette, thumbnail } = code;
+    const { legend, mode, picks, palette, thumbnail, reference, smart } = code;
     const page: PageResult = {
       id: existing?.id ?? twin?.id ?? newId(),
       bookId: place.book.id,
@@ -111,6 +111,8 @@ export async function savePageAs(code: PageCode, existing?: PageResult): Promise
       picks,
       palette,
       thumbnail,
+      reference,
+      smart,
     };
     await savePage(page, place.book, existing && twin ? twin.id : undefined);
     saveSettings({ lastBookId: place.book.id });

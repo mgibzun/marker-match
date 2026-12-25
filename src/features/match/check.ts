@@ -1,22 +1,26 @@
-/** Проверка найденного: рамка полоски, квадраты поверх фото, значки. */
+/** Проверка найденного: рамка полоски, квадраты поверх фото, значки. У цветного образца ещё и рамка картинки. */
 import { go } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
 import type { LegendDetection, Point, Quad } from '../../core/index.ts';
 import { loadSet, saveDraft } from '../../storage/db.ts';
+import { loadSettings } from '../../storage/settings.ts';
 import { now } from '../../storage/types.ts';
+import type { StoredReference } from '../../storage/types.ts';
 import { fill, h } from '../../ui/dom.ts';
 import type { Child } from '../../ui/dom.ts';
-import { frameFromPoints, isInside, pointInQuad, turnAround } from '../../ui/geometry.ts';
+import { cornersFromPoints, frameFromPoints, isInside, pointInQuad, turnAround, turnsOf } from '../../ui/geometry.ts';
 import { icon } from '../../ui/icons.ts';
 import { cutOut, PhotoView } from '../../ui/photo-view.ts';
 import type { Pen } from '../../ui/photo-view.ts';
-import { busy, oops, sheet, toast } from '../../ui/sheet.ts';
+import { ask, busy, oops, sheet, toast } from '../../ui/sheet.ts';
 import { stepper } from '../../ui/stepper.ts';
 import { listed, plural, qualityNotes } from '../../ui/words.ts';
 import { engine } from '../photo/engine.ts';
 import type { Photo } from '../photo/load.ts';
-import { findLegend } from '../photo/recognize.ts';
+import { findLegend, findReference } from '../photo/recognize.ts';
 import { DEFAULT_MODE, matchCode } from './matching.ts';
+import { looksForeign, matchSymbols, PICTURE_SIDE, storeReference } from './reference.ts';
+import type { Target } from './target.ts';
 import { photoStrip } from './strip.ts';
 import { fitSymbols, following, isUnread, repeated } from './symbols.ts';
 
@@ -32,7 +36,16 @@ interface Work {
   symbols: string[];
   /** null — рамку ещё ставят, квадраты не искали. */
   detection: LegendDetection | null;
+  /** Рамку полоски ещё не видели ни распознавание, ни человек: её место угадываем по картинке. */
+  guessStrip: boolean;
+  /** Картинка цветного образца. null — снята только полоска. */
+  picture: { quad: Quad; turns: number } | null;
+  /** К какому коду добавить образец. null — начинаем новый подбор. */
+  target: Target | null;
 }
+
+/** Какую рамку сейчас ставят. */
+type Framing = 'picture' | 'strip' | null;
 
 let work: Work | null = null;
 
@@ -47,13 +60,48 @@ export async function openPhoto(photo: Photo): Promise<void> {
     quad: value?.strip ?? startFrame(photo),
     symbols: value?.symbols ?? [],
     detection: null,
+    guessStrip: false,
+    picture: null,
+    target: null,
   };
-  if (value) {
-    const found = await detect(work.quad, value.symbols.length);
-    if (found?.squares.length) work.detection = found;
-    else work.reason = 'Полоска нашлась, но границы квадратов на ней не видны.';
-  }
+  await findSquares(value?.symbols.length);
   go('/match/check');
+}
+
+/** Цветной образец из конца книги: и картинка, и её полоска. target — код, к которому он добавляется. */
+export async function openReferencePhoto(photo: Photo, target: Target | null): Promise<void> {
+  const { value, reason } = await findReference(photo);
+  const { width, height } = photo;
+  work = {
+    photo,
+    reason,
+    quad: value?.strip ?? startFrame(photo),
+    symbols: value?.symbols ?? [],
+    detection: null,
+    guessStrip: !value,
+    picture: value
+      ? { quad: value.picture, turns: turnsOf(value.picture) }
+      : {
+          quad: cornersFromPoints([
+            { x: width * 0.12, y: height * 0.12 },
+            { x: width * 0.88, y: height * 0.12 },
+            { x: width * 0.88, y: height * 0.8 },
+            { x: width * 0.12, y: height * 0.8 },
+          ]),
+          turns: 0,
+        },
+    target,
+  };
+  await findSquares(value?.symbols.length);
+  go('/match/check');
+}
+
+/** Полоску уже показало распознавание: найти на ней квадраты. count нет — рамки поставит человек. */
+async function findSquares(count: number | undefined): Promise<void> {
+  if (!work || count === undefined) return;
+  const found = await detect(work.quad, count);
+  if (found?.squares.length) work.detection = found;
+  else work.reason = 'Полоска нашлась, но границы квадратов на ней не видны.';
 }
 
 /** Рамка, с которой начинают вручную: посередине, вдоль длинной стороны фото. */
@@ -65,6 +113,15 @@ function startFrame({ width, height }: Photo): Quad {
     { x: width * (1 - mx), y: height * (1 - my) },
     { x: width * mx, y: height * (1 - my) },
   ]);
+}
+
+/** Полоска образца обычно напечатана сразу под картинкой. */
+function stripBelow({ width, height }: Photo, picture: Quad): Quad {
+  const at = (u: number, v: number): Point => {
+    const { x, y } = pointInQuad(picture, u, v);
+    return { x: Math.min(width, Math.max(0, x)), y: Math.min(height, Math.max(0, y)) };
+  };
+  return frameFromPoints([at(0.12, 1.01), at(0.88, 1.01), at(0.88, 1.045), at(0.12, 1.045)]);
 }
 
 async function detect(quad: Quad, count?: number): Promise<LegendDetection | null> {
@@ -81,13 +138,18 @@ async function detect(quad: Quad, count?: number): Promise<LegendDetection | nul
 export function checkScreen(): Screen | string {
   if (!work) return '/match';
   const state = work;
-  let framing = state.detection === null;
+  /** Рамку картинки просим только тогда, когда образец не нашёлся сам. */
+  let framing: Framing = state.detection ? null : state.picture && !state.symbols.length ? 'picture' : 'strip';
   let touched = false;
 
   const view = new PhotoView({
     picture: state.photo,
-    label: 'Фото с полоской цветов',
-    overlay: (pen) => (framing ? drawFrame(pen, state.quad) : drawSquares(pen, state)),
+    label: state.picture ? 'Фото цветного образца' : 'Фото с полоской цветов',
+    overlay: (pen) => {
+      if (state.picture && framing !== 'strip') drawPicture(pen, state.picture.quad);
+      if (framing === 'strip') drawFrame(pen, state.quad);
+      else if (!framing) drawSquares(pen, state);
+    },
     onTap: (point) => {
       if (framing || !state.detection) return;
       const index = state.detection.squares.findIndex(({ quad }) => isInside(quad, point));
@@ -100,8 +162,29 @@ export function checkScreen(): Screen | string {
   /** После смены вида панель другой высоты: возвращаем фото в начало экрана. */
   const showPhoto = (): void => view.el.closest('main')?.scrollTo(0, 0);
 
+  const startPicture = (): void => {
+    const { picture } = state;
+    if (!picture) return;
+    framing = 'picture';
+    view.setHandles({
+      points: [...picture.quad],
+      marks: ['', '', '', ''],
+      names: ['Угол картинки 1', 'Угол картинки 2', 'Угол картинки 3', 'Угол картинки 4'],
+      onMove: (points: Point[]) => (picture.quad = cornersFromPoints(points, picture.turns)),
+    });
+    view.focus(null);
+    render();
+    showPhoto();
+  };
+  const turnPicture = (): void => {
+    if (!state.picture) return;
+    const turns = (state.picture.turns + 1) % 4;
+    state.picture = { quad: cornersFromPoints(state.picture.quad, turns), turns };
+    startPicture();
+  };
+
   const startFraming = (): void => {
-    framing = true;
+    framing = 'strip';
     view.setHandles({
       points: [...state.quad],
       marks: ['', '', '', ''],
@@ -125,7 +208,7 @@ export function checkScreen(): Screen | string {
     const last = squares[squares.length - 1].quad;
     // Дальше опираемся на точные границы, а не на рамку от руки.
     if (detection.confident) state.quad = [squares[0].quad[0], last[1], last[2], squares[0].quad[3]];
-    framing = false;
+    framing = null;
     view.setHandles(null);
     view.focus(squares.flatMap(({ quad }) => quad), 0.07);
     render();
@@ -169,13 +252,36 @@ export function checkScreen(): Screen | string {
   };
 
   const finish = async (): Promise<void> => {
-    const { detection, symbols, photo } = state;
+    const { detection, symbols, photo, target } = state;
     if (!detection) return;
     // Без подписи непонятно, какому значку на странице достанется маркер.
     for (let i = symbols.findIndex(isUnread); i >= 0; i = symbols.findIndex(isUnread)) {
       const done = await editSymbol(state, i);
       render();
       if (!done) return;
+    }
+    const seen = detection.squares.map(({ measurement }, i) => ({ symbol: symbols[i], lab: measurement.lab }));
+    if (target) {
+      const indexes = matchSymbols(seen, target.legend);
+      if (looksForeign(seen, target.legend, indexes)) {
+        const other = await ask({
+          title: 'Похоже, это другая страница',
+          text: 'Цвета на полоске образца не такие, как в этом коде. Если полоску прочитали не с того конца, нажмите «Начать с другого конца».',
+          yes: 'Проверить ещё раз',
+          no: 'Всё равно добавить',
+        });
+        if (other) return;
+      }
+      const reference = await readPicture(indexes);
+      if (!reference) return;
+      try {
+        await target.attach(reference);
+        work = null;
+        go(target.back, { replace: true });
+      } catch (error) {
+        oops('Не получилось сохранить образец. Проверьте, есть ли на телефоне свободное место.', error);
+      }
+      return;
     }
     const { markers } = await loadSet();
     if (!markers.length) {
@@ -188,21 +294,62 @@ export function checkScreen(): Screen | string {
       rgb: measurement.rgb,
       quality: measurement.flags,
     }));
+    const reference = state.picture ? await readPicture(seen.map((_, i) => i)) : undefined;
+    if (reference === null) return;
     try {
       const code = await busy('Подбираю маркеры…', () => matchCode({ legend, markers, mode: DEFAULT_MODE }));
-      await saveDraft({ ...code, thumbnail: photoStrip(photo, detection.squares), createdAt: now() });
+      await saveDraft({ ...code, thumbnail: photoStrip(photo, detection.squares), reference, wantSmart: reference !== undefined && loadSettings().smartAtOnce === true, createdAt: now() });
       go('/match/result');
     } catch (error) {
       oops('Не получилось подобрать маркеры. Попробуйте ещё раз.', error);
     }
   };
 
+  /** Выпрямить картинку образца и разложить её по цветам. null — не вышло, причина уже показана. */
+  const readPicture = async (indexes: (number | null)[]): Promise<StoredReference | null> => {
+    const { picture, detection } = state;
+    if (!picture || !detection) return null;
+    try {
+      const count = detection.squares.length;
+      const analysis = await busy('Разбираю картинку…', () =>
+        engine.analyzeReference(state.photo.image, { picture: picture.quad, strip: { quad: state.quad, count } }, PICTURE_SIDE),
+      );
+      if (analysis.legend.squares.length !== count) throw new Error(`Квадратов ${analysis.legend.squares.length} вместо ${count}`);
+      return await storeReference(analysis, indexes);
+    } catch (error) {
+      oops('Не получилось разобрать картинку. Проверьте её рамку и рамку полоски.', error);
+      return null;
+    }
+  };
+
   function render(): void {
     view.redraw();
-    if (framing || !state.detection) {
+    if (framing === 'picture') {
       fill(
         panel,
         state.reason && h('p', { class: 'note' }, state.reason),
+        h('h2', null, 'Поставьте четыре точки по углам картинки'),
+        h('p', { class: 'hint' }, 'Только сама картинка, без полей и без полоски с цветами. Чтобы попасть точнее, приблизьте фото.'),
+        h('p', { class: 'hint' }, 'Слово «верх» должно стоять у верхнего края рисунка.'),
+        h('button', { class: 'button', type: 'button', on: { click: turnPicture } }, icon('flip'), 'Повернуть'),
+      );
+      const next = (): void => {
+        if (state.detection) useDetection(state.detection);
+        else {
+          if (state.guessStrip && state.picture) state.quad = stripBelow(state.photo, state.picture.quad);
+          state.guessStrip = false;
+          startFraming();
+          view.focus(state.quad, 0.14);
+        }
+        showPhoto();
+      };
+      fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: next } }, state.detection ? 'Готово, рамка на месте' : 'Дальше: полоска с цветами'));
+      return;
+    }
+    if (framing || !state.detection) {
+      fill(
+        panel,
+        state.reason && !state.picture && h('p', { class: 'note' }, state.reason),
         h('h2', null, 'Поставьте четыре точки по углам полоски с цветами'),
         h('p', { class: 'hint' }, 'Точки можно тянуть пальцем. Чтобы попасть точнее, приблизьте фото двумя пальцами или кнопкой «плюс».'),
         h('p', { class: 'hint' }, 'Цифра 1 на рамке показывает, с какого конца начинаются значки.'),
@@ -244,12 +391,14 @@ export function checkScreen(): Screen | string {
         onChange: setCount,
       })),
       flipButton(flip),
-      h('button', { class: 'button', type: 'button', on: { click: startFraming } }, icon('frame'), 'Поправить рамку'),
+      h('button', { class: 'button', type: 'button', on: { click: startFraming } }, icon('frame'), state.picture ? 'Поправить рамку полоски' : 'Поправить рамку'),
+      state.picture && h('button', { class: 'button', type: 'button', on: { click: startPicture } }, icon('image'), 'Поправить рамку картинки'),
     );
-    fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void finish() } }, 'Подобрать маркеры'));
+    fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void finish() } }, state.target ? 'Добавить картинку' : 'Подобрать маркеры'));
   }
 
-  if (framing) {
+  if (framing === 'picture') startPicture();
+  else if (framing) {
     startFraming();
     if (state.symbols.length) view.focus(state.quad, 0.2);
   } else if (state.detection) {
@@ -259,7 +408,7 @@ export function checkScreen(): Screen | string {
   return {
     title: 'Проверка',
     tab: 'match',
-    back: '/match',
+    back: state.picture ? `/match/reference/${state.target?.id ?? 'new'}` : '/match',
     focused: true,
     body: h('div', { class: 'split' }, view.el, panel),
     footer,
@@ -305,6 +454,11 @@ function warnings(state: Work, setCount: (count: number) => void): Child {
 function drawFrame(pen: Pen, quad: Quad): void {
   pen.polygon(quad, FRAME_COLOR, 2);
   pen.tag('1', pointInQuad(quad, 0.03, 0.5), 15);
+}
+
+function drawPicture(pen: Pen, quad: Quad): void {
+  pen.polygon(quad, FRAME_COLOR, 2);
+  pen.tag('верх', pointInQuad(quad, 0.5, 0.035), 15);
 }
 
 function drawSquares(pen: Pen, { detection, symbols }: Work): void {

@@ -50,6 +50,9 @@ export function qualityNotes(items: { name: string; flags: readonly QualityFlag[
   return notes;
 }
 
+/** Цена и время умного подбора по замеру на странице из книги с моделью Opus 5.6. */
+export const SMART_COST = 'около 10–12 центов и полминуты';
+
 export const css = (rgb: Rgb): string => `rgb(${rgb.join(' ')})`;
 
 /** Чёрная или белая надпись лучше видна на этом цвете. */

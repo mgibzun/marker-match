@@ -7,7 +7,7 @@
  * Все координаты в результатах — пиксели ИСХОДНОГО изображения, переданного в функцию,
  * а не уменьшенной копии, отправленной в API.
  */
-import type { CardGrid, Quad, RasterImage, Rgb } from '../core/types.ts';
+import type { CardGrid, Lab, Quad, RasterImage, Rgb } from '../core/types.ts';
 
 export const DEFAULT_MODEL = 'claude-opus-5-6';
 
@@ -83,6 +83,15 @@ export interface ReferenceRecognition {
   usage: AiUsage;
 }
 
+/** Маркер набора в том виде, который нужен умному подбору. */
+export interface MarkerOption {
+  number: number;
+  name?: string | null;
+  lab: Lab;
+  rgb: Rgb;
+  enabled: boolean;
+}
+
 export interface SmartMatchCandidate {
   markerNumber: number;
   name: string | null;
@@ -108,8 +117,8 @@ export interface SmartMatchItem {
 export interface SmartMatchRequest {
   /** Выпрямленная картинка образца. */
   picture: RasterImage;
-  /** Та же картинка, перекрашенная маркерами обычного подбора. Необязательно. */
-  currentPreview?: RasterImage;
+  /** Та же картинка, перекрашенная маркерами обычного подбора: модель сравнивает её с образцом. */
+  currentPreview: RasterImage;
   items: SmartMatchItem[];
   /** true — у каждого значка должен быть свой маркер. */
   unique: boolean;
@@ -170,6 +179,12 @@ export interface AiApi {
    * при unique нет повторов. Ответ, не прошедший проверку, — AiError 'bad-output'.
    */
   chooseMarkers(request: SmartMatchRequest, context: AiContext): Promise<SmartMatchResult>;
+  /**
+   * Кандидаты на значок для умного подбора: ближайшие по ΔE и несколько маркеров того же характера
+   * (чистых того же оттенка или нейтральных) — страховка на случай неточно измеренного цвета.
+   * По возрастанию ΔE. current всегда в списке, если такой маркер есть в наборе. Сеть не нужна.
+   */
+  smartCandidates(target: Lab, markers: readonly MarkerOption[], current?: number | null): SmartMatchCandidate[];
   /** Проверить ключ минимальным запросом. Бросает AiError вида 'auth', 'network' и т. д. */
   checkKey(settings: AiSettings, signal?: AbortSignal): Promise<void>;
 }

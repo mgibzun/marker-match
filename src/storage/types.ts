@@ -79,6 +79,39 @@ export interface StoredPick {
   warnings: PickWarning[];
 }
 
+/**
+ * Цветной образец страницы (ТЗ FR-36): уменьшенная картинка и карта её цветов.
+ * Этого хватает, чтобы перекрасить превью после любой замены маркера без исходного фото.
+ */
+export interface StoredReference {
+  width: number;
+  height: number;
+  /** Выпрямленная картинка, JPEG в виде data:. */
+  picture: string;
+  /** Номер цвета полоски образца для каждого пикселя, сжато: class-map.ts. */
+  classes: string;
+  /** Цвета полоски образца. На них указывает classes. */
+  colors: { lab: Lab; rgb: Rgb }[];
+  /** Порядковый номер значка в коде страницы для каждого цвета образца. null — такого значка в коде нет. */
+  symbols: (number | null)[];
+  /** Доля площади картинки под каждым цветом образца. */
+  shares: number[];
+  /** false — картинка разобрана неуверенно. */
+  confident: boolean;
+}
+
+/** Умный подбор (ТЗ FR-37) рядом с обычным: между ними можно переключаться. */
+export interface SmartMatch {
+  /** true — в коде сейчас стоят маркеры умного подбора, false — обычного. */
+  shown: boolean;
+  /** Тот вариант, который сейчас не показан. */
+  other: StoredPick[];
+  /** Что выбрал умный подбор и почему. Причина пустая, если маркер тот же, что в обычном. */
+  chosen: { markerNumber: number; reason: string }[];
+  /** Общий комментарий к картинке. */
+  note: string | null;
+}
+
 /** Готовый код: цвета страницы и выбранные маркеры. */
 export interface PageCode {
   legend: LegendItem[];
@@ -89,6 +122,8 @@ export interface PageCode {
   palette: Record<string, Rgb>;
   /** Полоска с фото, маленький JPEG в виде data:. */
   thumbnail?: string;
+  reference?: StoredReference;
+  smart?: SmartMatch;
 }
 
 export interface PageResult extends PageCode {
@@ -102,6 +137,8 @@ export interface PageResult extends PageCode {
 /** Последний подбор, ещё не сохранённый в библиотеку. */
 export interface Draft extends PageCode {
   createdAt: string;
+  /** Экран результата сам начнёт умный подбор: так включено в настройках, и его ещё не запускали. */
+  wantSmart?: boolean;
 }
 
 export interface Book {

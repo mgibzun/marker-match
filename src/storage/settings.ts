@@ -11,7 +11,11 @@ const SETTINGS = 'marker-match:settings';
 export interface Settings {
   model: string;
   /** failed — распознавание не удалось или его прервали, но часть запросов уже оплачена. */
-  lastUsage?: { what: 'legend' | 'card'; at: string; usage: AiUsage; failed?: boolean };
+  lastUsage?: { what: 'legend' | 'card' | 'reference'; at: string; usage: AiUsage; failed?: boolean };
+  /** Запускать умный подбор сразу, без кнопки. По умолчанию нет: каждый запуск заметно стоит денег. */
+  smartAtOnce?: boolean;
+  /** Расход умного подбора: последний раз и всего на этом устройстве. */
+  smartUsage?: { at: string; usage: AiUsage; failed?: boolean; count: number; totalUsd: number };
   /** Порядок строк готового кода: по значкам или от светлых маркеров к тёмным. */
   codeOrder?: 'symbols' | 'light';
   /** Книга, в которую сохраняли последней. */

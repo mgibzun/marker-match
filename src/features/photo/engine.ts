@@ -6,8 +6,8 @@ import * as core from '../../core/index.ts';
 import type { CoreApi, RasterImage } from '../../core/index.ts';
 import type { EngineReply, EngineRequest } from './engine-worker.ts';
 
-type ImageMethod = 'measureCard' | 'refineCardGrid' | 'measurePoint' | 'detectLegend';
-type Method = ImageMethod | 'matchLegend' | 'missingColors';
+type ImageMethod = 'measureCard' | 'refineCardGrid' | 'measurePoint' | 'detectLegend' | 'analyzeReference';
+type Method = ImageMethod | 'matchLegend' | 'missingColors' | 'renderPreview';
 type Rest<A> = A extends [RasterImage, ...infer Tail] ? Tail : never;
 
 let worker: Worker | null | undefined;
@@ -76,6 +76,9 @@ export const engine = {
   refineCardGrid: withImage('refineCardGrid'),
   measurePoint: withImage('measurePoint'),
   detectLegend: withImage('detectLegend'),
+  analyzeReference: withImage('analyzeReference'),
+  renderPreview: (...args: Parameters<CoreApi['renderPreview']>): Promise<ReturnType<CoreApi['renderPreview']>> =>
+    call('renderPreview', null, args) as Promise<ReturnType<CoreApi['renderPreview']>>,
   matchLegend: (...args: Parameters<CoreApi['matchLegend']>): Promise<ReturnType<CoreApi['matchLegend']>> =>
     call('matchLegend', null, args) as Promise<ReturnType<CoreApi['matchLegend']>>,
   missingColors: (...args: Parameters<CoreApi['missingColors']>): Promise<ReturnType<CoreApi['missingColors']>> =>

@@ -12,6 +12,8 @@ import * as match from './match.ts';
 import * as measure from './measure.ts';
 import * as missing from './missing.ts';
 import * as names from './names.ts';
+import * as preview from './preview.ts';
+import * as reference from './reference.ts';
 import type { CoreApi } from './types.ts';
 
 export type * from './types.ts';
@@ -28,3 +30,5 @@ export const detectLegend: CoreApi['detectLegend'] = legend.detectLegend;
 export const matchLegend: CoreApi['matchLegend'] = match.matchLegend;
 export const missingColors: CoreApi['missingColors'] = missing.missingColors;
 export const describeColor: CoreApi['describeColor'] = names.describeColor;
+export const analyzeReference: CoreApi['analyzeReference'] = reference.analyzeReference;
+export const renderPreview: CoreApi['renderPreview'] = preview.renderPreview;

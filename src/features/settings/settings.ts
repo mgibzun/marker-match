@@ -13,7 +13,7 @@ import { fill, h } from '../../ui/dom.ts';
 import type { Child } from '../../ui/dom.ts';
 import { guideLink } from '../../ui/guide-link.ts';
 import { ask, busy, oops, toast } from '../../ui/sheet.ts';
-import { plural, when } from '../../ui/words.ts';
+import { plural, SMART_COST, when } from '../../ui/words.ts';
 
 const MODELS: { id: string; label: string }[] = [
   { id: DEFAULT_MODEL, label: 'Opus 5.6 — обычный выбор' },
@@ -77,18 +77,52 @@ function keySection(): HTMLElement {
     'section',
     { class: 'block' },
     h('h2', null, 'Автоматический поиск'),
-    h('p', { class: 'hint' }, 'С ключом Claude API приложение само находит полоску с цветами и читает номера на карточках. Без ключа всё это можно показать вручную.'),
+    h('p', { class: 'hint' }, 'С ключом Claude API приложение само находит полоску с цветами, читает номера на карточках и подбирает маркеры по цветному образцу. Без ключа полоску и карточки можно показать вручную, а подбор будет обычным.'),
     h('label', { class: 'field' }, h('span', null, 'Ключ Claude API'), input),
     status,
     h('button', { class: 'button', type: 'button', on: { click: () => void verify() } }, 'Проверить ключ'),
     h('label', { class: 'field' }, h('span', null, 'Модель'), model),
+    smartSwitch(settings.smartAtOnce === true),
     settings.lastUsage && usageLine(settings.lastUsage),
+    settings.smartUsage && smartLine(settings.smartUsage),
+  );
+}
+
+function smartSwitch(on: boolean): HTMLElement {
+  const box: HTMLInputElement = h('input', {
+    type: 'checkbox',
+    role: 'switch',
+    checked: on,
+    'aria-describedby': 'smart-cost',
+    on: { change: () => saveSettings({ smartAtOnce: box.checked }) },
+  });
+  return h(
+    'div',
+    null,
+    h('label', { class: 'choice' }, box, h('span', null, 'Запускать умный подбор сразу')),
+    h('p', { class: 'hint', id: 'smart-cost' }, `Это ${SMART_COST} на страницу с обычной моделью. Если выключено, подбор запускается кнопкой на готовом коде.`),
+  );
+}
+
+const RECOGNIZED = { legend: 'Полоска', card: 'Карточка', reference: 'Цветной образец' };
+
+function priceOf(usd: number | null): string {
+  if (usd === null) return 'стоимость неизвестна';
+  const cents = usd * 100;
+  return cents < 0.1 ? 'меньше 0,1 цента' : `около ${cents.toFixed(1).replace('.', ',')} цента`;
+}
+
+function smartLine({ at, usage, failed, count, totalUsd }: NonNullable<Settings['smartUsage']>): HTMLElement {
+  return h(
+    'p',
+    { class: 'usage' },
+    h('strong', null, `Последний умный подбор: ${priceOf(usage.costUsd)}`),
+    h('span', { class: 'hint' }, `${when(at)}${failed ? ', без результата' : ''}. Всего на этом устройстве: ${plural(count, 'раз', 'раза', 'раз')}, ${priceOf(totalUsd)}. ${usage.model}`),
   );
 }
 
 function usageLine({ what, at, usage, failed }: NonNullable<Settings['lastUsage']>): HTMLElement {
-  const cents = usage.costUsd === null ? null : usage.costUsd * 100;
-  const price = cents === null ? 'стоимость неизвестна' : cents < 0.1 ? 'меньше 0,1 цента' : `около ${cents.toFixed(1).replace('.', ',')} цента`;
+  const price = priceOf(usage.costUsd);
   const thousands = (n: number): string => n.toLocaleString('ru');
   return h(
     'p',
@@ -97,7 +131,7 @@ function usageLine({ what, at, usage, failed }: NonNullable<Settings['lastUsage'
     h(
       'span',
       { class: 'hint' },
-      `${what === 'legend' ? 'Полоска' : 'Карточка'}, ${when(at)}${failed ? ', без результата' : ''}. ${plural(usage.requests, 'запрос', 'запроса', 'запросов')}, токенов: ${thousands(usage.inputTokens)} на вход, ${thousands(usage.outputTokens)} на выход. ${usage.model}`,
+      `${RECOGNIZED[what]}, ${when(at)}${failed ? ', без результата' : ''}. ${plural(usage.requests, 'запрос', 'запроса', 'запросов')}, токенов: ${thousands(usage.inputTokens)} на вход, ${thousands(usage.outputTokens)} на выход. ${usage.model}`,
     ),
   );
 }
@@ -215,7 +249,7 @@ function helpSection(): HTMLElement {
     h(
       'ul',
       null,
-      h('li', null, 'Фото уходит только в Claude API и только если введён ключ: чтобы найти полоску или прочитать номера. Цвета приложение измеряет само, на телефоне.'),
+      h('li', null, 'Фото уходит только в Claude API и только если введён ключ: чтобы найти полоску или цветной образец и прочитать номера. Для умного подбора туда же уходит картинка образца. Цвета приложение измеряет само, на телефоне.'),
       h('li', null, 'Без ключа фото никуда не отправляется, и приложение работает без интернета.'),
       h('li', null, 'Набор, библиотека и ключ хранятся только на этом устройстве.'),
     ),

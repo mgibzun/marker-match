@@ -73,7 +73,7 @@ Report every such card you can see, or an empty list if there is none. For each 
 
 async function locate(session: Session, photo: RasterImage): Promise<CardGrid> {
   const sent = shrink(photo, fitSize(photo, session.limits));
-  const grid = await ask(session, { image: sent, prompt: gridPrompt(sent), schema: GRID_SCHEMA, effort: 'medium', read: readGrid });
+  const grid = await ask(session, { images: [{ image: sent }], prompt: gridPrompt(sent), schema: GRID_SCHEMA, effort: 'medium', read: readGrid });
   if (!grid) throw new AiError('not-found', 'Карточка с образцами на фото не найдена. Снимите её целиком или расставьте метки вручную.');
   const [sx, sy] = [photo.width / sent.width, photo.height / sent.height];
   return { ...grid, corners: grid.corners.map(({ x, y }) => ({ x: x * sx, y: y * sy })) as Quad };
@@ -176,7 +176,7 @@ async function readPart(session: Session, photo: RasterImage, grid: CardGrid, pa
   const zoom = Math.min(Math.max(pitch, MIN_PITCH), MAX_PITCH) / pitch;
   const wanted = { width: Math.round(source.width * zoom), height: Math.round(source.height * zoom) };
   const image = cutOut(photo, region, fitSize(wanted, session.limits));
-  return ask(session, { image, prompt: partPrompt(part), schema: PART_SCHEMA, effort: 'low', read: (answer) => readCells(answer, part) });
+  return ask(session, { images: [{ image }], prompt: partPrompt(part), schema: PART_SCHEMA, effort: 'low', read: (answer) => readCells(answer, part) });
 }
 
 function readCells(answer: unknown, { rows, cols }: GridPart): PartCells {

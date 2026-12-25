@@ -2,43 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { recognizeLegend } from '../../src/ai/index.ts';
-import type { Point, Quad, RasterImage, Rgb } from '../../src/core/types.ts';
-import { aiError, answer, blank, blobs, box, eyes, fakeApi, farthest, fill, promptOf, sheet } from './helpers.ts';
+import type { Point, RasterImage, Rgb } from '../../src/core/types.ts';
+import { aiError, answer, blank, blobs, eyes, fakeApi, farthest, promptOf, sheet } from './helpers.ts';
 import type { Call, Eyes } from './helpers.ts';
-
-const SYMBOLS = [...'1234567890abcdefghjkmnp'];
-/** Первый квадрат красный, последний синий, остальные серые: по ним «модель» находит концы полоски. */
-const RED: Rgb = [220, 20, 20];
-const BLUE: Rgb = [20, 20, 220];
-const GREY: Rgb = [120, 120, 120];
-
-interface Strip {
-  /** Рамка по внешним краям: [начало-верх, конец-верх, конец-низ, начало-низ]. */
-  quad: Quad;
-  symbols: string[];
-}
-
-/** Рисует полоску с шагом step. Квадраты занимают 0,9 шага. */
-function drawStrip(photo: RasterImage, origin: Point, degrees: number, step: number, symbols = SYMBOLS, first = RED, last = BLUE): Strip {
-  const at = sheet(origin, degrees, step);
-  const end = symbols.length - 1;
-  symbols.forEach((_, i) => fill(photo, box(at, i, 0, 0.45, 0.45), i === 0 ? first : i === end ? last : GREY));
-  return { quad: [at(-0.5, -0.45), at(end + 0.5, -0.45), at(end + 0.5, 0.45), at(-0.5, 0.45)], symbols };
-}
-
-const near = (a: Rgb, b: Rgb): boolean => a.every((v, i) => Math.abs(v - b[i]) < 60);
-
-/** Что ответила бы модель, видя картинку: центры красного и синего квадратов в пикселях картинки. */
-function see(image: RasterImage, symbols: string[], first = RED, last = BLUE): object {
-  const seen = blobs(image);
-  const centre = (color: Rgb): Point | undefined => seen.find((b) => near(b.rgb, color))?.centre;
-  const [a, b] = [centre(first), centre(last)];
-  assert.ok(a && b, 'концы полоски должны быть видны на отправленной картинке');
-  const step = Math.hypot(a.x - b.x, a.y - b.y) / (symbols.length - 1);
-  return { first_square: a, last_square: b, square_size: step * 0.9, symbols, fully_visible: true };
-}
-
-const zoomed = (call: Call): boolean => promptOf(call).includes('enlarged cut-out');
+import { BLUE, drawStrip, near, see, SYMBOLS, zoomed } from './strip-scene.ts';
 
 /** «Модель» честно отвечает по картинке. */
 const honest = (view: Eyes, symbols = SYMBOLS) => (call: Call) => answer({ strips: [see(view.look(call), symbols)] });

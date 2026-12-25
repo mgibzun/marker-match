@@ -1,4 +1,4 @@
-"""Кодирует сырой RGBA в JPEG: Node этого не умеет. Вызывается из scripts/ai-try.ts.
+"""Кодирует сырой RGBA в JPEG: Node этого не умеет. Вызывается из scripts/ai-common.ts и real-common.ts.
 
 python scripts/ai-jpeg.py ВХОД.rgba ШИРИНА ВЫСОТА КАЧЕСТВО ВЫХОД.jpg
 """

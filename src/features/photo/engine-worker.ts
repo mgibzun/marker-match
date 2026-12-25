@@ -4,7 +4,7 @@ import type { RasterImage } from '../../core/index.ts';
 
 export interface EngineRequest {
   id: number;
-  method: 'measureCard' | 'refineCardGrid' | 'measurePoint' | 'detectLegend' | 'matchLegend' | 'missingColors';
+  method: 'measureCard' | 'refineCardGrid' | 'measurePoint' | 'detectLegend' | 'analyzeReference' | 'matchLegend' | 'missingColors' | 'renderPreview';
   args: unknown[];
   /** Новое фото. Не прислано — берётся прошлое. */
   image?: RasterImage;

@@ -128,7 +128,7 @@ export interface Blob {
 
 /** Закрашенные пятна, целиком попавшие в кадр. Смотрим не каждый пиксель: точность около пикселя, зато быстро. */
 export function blobs({ width, height, data }: RasterImage): Blob[] {
-  const step = width > 1400 ? 4 : 2;
+  const step = width > 1400 ? 3 : 2;
   const cols = Math.floor(width / step);
   const rows = Math.floor(height / step);
   const offset = (cell: number): number => (Math.floor(cell / cols) * step * width + (cell % cols) * step) * 4;
@@ -157,7 +157,7 @@ export function blobs({ width, height, data }: RasterImage): Blob[] {
       }
     }
     if (cropped || count < 9) continue;
-    const centre = { x: (sumX / count) * step + step / 2, y: (sumY / count) * step + step / 2 };
+    const centre = { x: (sumX / count) * step + 0.5, y: (sumY / count) * step + 0.5 };
     const o = (Math.floor(centre.y) * width + Math.floor(centre.x)) * 4;
     found.push({ centre, rgb: [data[o], data[o + 1], data[o + 2]] });
   }

@@ -124,8 +124,12 @@ export async function pageScreen([id]: string[]): Promise<Screen | string> {
     title: `${book?.title ?? 'Книга'}, ${page.page}`,
     tab: 'library',
     back: parent,
+    id,
+    jobId: id,
     save: async (code: PageCode) => {
-      latest = { ...latest, ...code, updatedAt: now() };
+      // Образец и умный подбор могли убрать: прежние не должны остаться под новым кодом.
+      const { reference: _, smart: __, ...rest } = latest;
+      latest = { ...rest, ...code, updatedAt: now() };
       await savePage(latest);
     },
     menu: [

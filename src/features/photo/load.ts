@@ -72,6 +72,13 @@ function makeCanvas(width: number, height: number): { canvas: HTMLCanvasElement;
   return { canvas, ctx };
 }
 
+/** Сохранённая картинка из строки data: → растр заданного размера. */
+export async function readPicture(source: string, width: number, height: number): Promise<RasterImage> {
+  const { ctx } = makeCanvas(width, height);
+  ctx.drawImage(await decode(source), 0, 0, width, height);
+  return { width, height, data: ctx.getImageData(0, 0, width, height).data };
+}
+
 /** Для модуля распознавания: растр → JPEG в base64 без префикса data:. */
 export const encodeJpeg: JpegEncoder = async (image, quality) => {
   const { canvas, ctx } = makeCanvas(image.width, image.height);

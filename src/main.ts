@@ -8,6 +8,7 @@ import { dropperScreen } from './features/markers/dropper.ts';
 import { markersScreen } from './features/markers/markers.ts';
 import { checkScreen } from './features/match/check.ts';
 import { draftScreen } from './features/match/result.ts';
+import { referenceScreen } from './features/match/shoot-reference.ts';
 import { matchScreen } from './features/match/start.ts';
 import { settingsScreen } from './features/settings/settings.ts';
 import { installDefaultSet } from './storage/ready.ts';
@@ -21,6 +22,7 @@ try {
 
 startRouter({
   '/match': matchScreen,
+  '/match/reference/:id': referenceScreen,
   '/match/check': checkScreen,
   '/match/result': draftScreen,
   '/library': libraryScreen,
