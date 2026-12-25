@@ -189,6 +189,27 @@ export interface MatchOptions {
   locked?: Record<string, number>;
 }
 
+/* ---------- Чего не хватает в наборе (ТЗ FR-35) ---------- */
+
+export interface PageLegend {
+  /** Идентификатор сохранённой страницы: ядро его не разбирает, только возвращает обратно. */
+  pageId: string;
+  colors: LegendColor[];
+}
+
+export interface MissingColor {
+  /** Представитель группы похожих цветов. */
+  lab: Lab;
+  rgb: Rgb;
+  /** Словесное описание оттенка по-русски простыми словами, например «светлый серо-голубой». */
+  name: string;
+  /** Где этот цвет нужен. Без повторов страниц в pageIds. */
+  pageIds: string[];
+  uses: { pageId: string; symbol: string }[];
+  /** Ближайший маркер набора и его ΔE. null — в наборе нет ни одного доступного маркера. */
+  nearest: Candidate | null;
+}
+
 /* ---------- Функции, которые экспортирует src/core/index.ts ---------- */
 
 export interface CoreApi {
@@ -212,4 +233,13 @@ export interface CoreApi {
   detectLegend(image: RasterImage, strip: LegendStrip): LegendDetection;
 
   matchLegend(legend: LegendColor[], markers: MarkerColor[], options: MatchOptions): MarkerPick[];
+
+  /**
+   * Цвета полосок, для которых в наборе нет близкого маркера (ΔE больше 10), по всем переданным страницам.
+   * Похожие цвета объединяются в одну группу. Сортировка: сначала нужные на большем числе страниц.
+   * Маркеры с enabled: false не учитываются.
+   */
+  missingColors(pages: PageLegend[], markers: MarkerColor[]): MissingColor[];
+  /** Словесное описание оттенка по-русски простыми словами. */
+  describeColor(lab: Lab): string;
 }

@@ -6,11 +6,11 @@ import type { CardRecognition } from '../../ai/index.ts';
 import type { CardGrid, Measurement, Point, Quad } from '../../core/index.ts';
 import { loadSet, saveSet } from '../../storage/db.ts';
 import { now } from '../../storage/types.ts';
-import type { CardLayout } from '../../storage/types.ts';
-import { fill, h } from '../../ui/dom.ts';
+import type { CardLayout, CellColor } from '../../storage/types.ts';
+import { fill, h, painted } from '../../ui/dom.ts';
 import { pointInQuad } from '../../ui/geometry.ts';
 import { icon } from '../../ui/icons.ts';
-import { cutOut, PhotoView } from '../../ui/photo-view.ts';
+import { PhotoView } from '../../ui/photo-view.ts';
 import type { Pen } from '../../ui/photo-view.ts';
 import { ask, busy, menu, oops, sheet, toast } from '../../ui/sheet.ts';
 import { stepper } from '../../ui/stepper.ts';
@@ -35,7 +35,11 @@ import {
   skipReason,
 } from './cards.ts';
 import type { Review } from './cards.ts';
+import { spotScreen } from './dropper.ts';
 import { numbersBoard } from './numbers.ts';
+import type { Board } from './numbers.ts';
+import { findSpot, forgetCardPhoto, keepCardPhoto, keepSpot, snippet, spotPicture } from './spots.ts';
+import type { Spot } from './spots.ts';
 
 interface Work extends Review {
   photo: Photo;
@@ -49,9 +53,13 @@ interface Work extends Review {
   snapped: boolean;
   /** Что человек решил сам: ячейка → пропустить ли её. Решение переживает новое измерение. */
   decided: Map<number, boolean>;
+  /** Образцы, чей цвет человек снял сам: с другого места или с другого фото. Новое измерение сетки их не меняет. */
+  retaken: Map<number, CellColor & { spot: Spot }>;
 }
 
 let work: Work | null = null;
+/** Образец, из окна которого ушли измерять: вернувшись, показываем его, а не начало карточки. */
+let visited: { cardId: string; cell: number } | null = null;
 
 /* ---------- Съёмка ---------- */
 
@@ -66,6 +74,8 @@ export async function shootScreen([id]: string[]): Promise<Screen | string> {
     tab: 'markers',
     back: '/markers',
     focused: true,
+    // У снятой карточки удаление на её собственном экране, а недоделанная открывается сразу здесь.
+    actions: known && !known.colors && !isBuiltIn(id) && cardMenu(known),
     body: [
       h(
         'p',
@@ -99,6 +109,8 @@ async function openCard(photo: Photo, chosen: CardLayout): Promise<void> {
     card = fillNumbers(card, missed, value.cells);
     unsure = new Set(value.cells.flatMap((cell, i) => (cell.unsure && missed.has(i) && cell.number === card.cells[i] ? [i] : [])));
   }
+  // Два больших фото сразу телефону тяжело: прежнее больше не понадобится.
+  forgetCardPhoto();
   work = {
     photo,
     card,
@@ -111,6 +123,7 @@ async function openCard(photo: Photo, chosen: CardLayout): Promise<void> {
     checked: new Set(card.confirmed ? [...card.cells.keys()].filter((i) => !missed.has(i)) : []),
     skipped: new Set(),
     decided: new Map(),
+    retaken: new Map(),
   };
   if (value) {
     // Прочитанные номера стоят денег и времени: сразу записываем их, чтобы не потерять.
@@ -184,7 +197,10 @@ async function locate(snap: boolean): Promise<boolean> {
       const { cells } = await engine.measureCard(image, grid);
       state.corners = grid.corners;
       state.cells = cells;
-      state.card.colors = cells.map(({ lab, rgb, flags }) => ({ lab, rgb, flags }));
+      state.card.colors = cells.map(({ lab, rgb, flags }, i) => {
+        const own = state.retaken.get(i);
+        return own ? { lab: own.lab, rgb: own.rgb, flags: own.flags } : { lab, rgb, flags };
+      });
       state.skipped = new Set(cells.flatMap(({ flags }, i) => ((state.decided.get(i) ?? skipReason(flags) !== null) ? [i] : [])));
     });
     return true;
@@ -246,6 +262,7 @@ export function zonesScreen(): Screen | string {
     state.card = resizeCard(state.card, rows, cols);
     state.unsure.clear();
     state.decided.clear();
+    state.retaken.clear();
     if (manual) view.redraw();
     else void locate(false).then(render);
   };
@@ -317,8 +334,10 @@ function drawZones(pen: Pen, cells: Measurement[]): void {
 
 /* ---------- Номера ---------- */
 
-/** Образец с подписью под ним, крупно. */
-function cropCell(state: Work, cell: number): HTMLElement {
+/** Откуда снят цвет образца. Вокруг видна и подпись под ним. */
+function spotOf(state: Work, cell: number): Spot {
+  const own = state.retaken.get(cell);
+  if (own) return own.spot;
   const [row, col] = [Math.floor(cell / state.card.cols), cell % state.card.cols];
   const quad: Quad = [
     gridPoint(state, row - 0.36, col - 0.56),
@@ -326,10 +345,8 @@ function cropCell(state: Work, cell: number): HTMLElement {
     gridPoint(state, row + 0.66, col + 0.56),
     gridPoint(state, row + 0.66, col - 0.56),
   ];
-  const wide = Math.hypot(quad[1].x - quad[0].x, quad[1].y - quad[0].y);
-  const tall = Math.hypot(quad[3].x - quad[0].x, quad[3].y - quad[0].y);
-  const width = 190;
-  return cutOut(state.photo, quad, width, Math.min(200, Math.max(80, (width * tall) / wide)));
+  const point = gridPoint(state, row, col);
+  return { photo: state.photo, quad, point, mark: state.cells?.[cell].zone ?? { center: point, radius: 1 } };
 }
 
 export async function numbersScreen(): Promise<Screen | string> {
@@ -343,15 +360,20 @@ export async function numbersScreen(): Promise<Screen | string> {
     unsure: state.unsure,
     checked: state.checked,
     skipped: state.skipped,
-    crop: (cell) => cropCell(state, cell),
+    draft: true,
+    picture: (cell) => spotPicture(spotOf(state, cell)),
     onChange: () => void keepLayout(),
     onSkip: (cell, skip) => state.decided.set(cell, skip),
-    onMeasure: (number) => go(`/markers/dropper/${number}`),
+    onMeasure: (cell, how) => {
+      visited = { cardId: card.id, cell };
+      go(`/markers/sample/${cell}/${how}`);
+    },
   });
+  comeBack(card, board);
   const place = (i: number): string => `ряд ${Math.floor(i / card.cols) + 1}, место ${(i % card.cols) + 1}`;
   // О пропущенных образцах уже сказано в сводке над сеткой.
   const notes = qualityNotes(
-    (state.cells ?? []).flatMap(({ flags }, i) => (state.skipped.has(i) ? [] : [{ name: String(card.cells[i] ?? place(i)), flags }])),
+    (card.colors ?? []).flatMap(({ flags }, i) => (state.skipped.has(i) ? [] : [{ name: String(card.cells[i] ?? place(i)), flags }])),
   );
 
   const save = async (): Promise<void> => {
@@ -383,6 +405,11 @@ export async function numbersScreen(): Promise<Screen | string> {
         measuredAt: now(),
       };
       await saveSet(applyCard(fresh, done, state.skipped));
+      // Пока приложение открыто, на этом фото ещё можно выбрать другое место.
+      keepCardPhoto(state.photo);
+      done.cells.forEach((number, i) => {
+        if (number !== null && done.colors) keepSpot(number, done.colors[i].lab, spotOf(state, i));
+      });
       work = null;
       toast(`${done.title} сохранена: ${plural(count, 'маркер', 'маркера', 'маркеров')}`);
       go('/markers', { replace: true });
@@ -399,6 +426,38 @@ export async function numbersScreen(): Promise<Screen | string> {
     body: [notes.map((note) => h('p', { class: 'note' }, note)), board.el],
     footer: h('button', { class: 'button primary', type: 'button', on: { click: () => void save() } }, 'Сохранить'),
   };
+}
+
+/** Вернулись из измерения одного образца: показать его, а не начало карточки. */
+function comeBack({ id }: CardLayout, board: Board): void {
+  const cell = visited?.cardId === id ? visited.cell : null;
+  visited = null;
+  if (cell !== null) void painted().then(() => board.reveal(cell));
+}
+
+/** Один образец недоделанной карточки: другое место на том же фото (move) или новое фото (shoot). */
+export function sampleScreen([param, how]: string[]): Screen | string {
+  const cell = Number(param);
+  if (!work?.cells?.[cell]) return '/markers';
+  const state = work;
+  const number = state.card.cells[cell];
+  const spot = spotOf(state, cell);
+  const name = number === null ? 'Образец' : `Маркер ${number}`;
+  return spotScreen({
+    title: name,
+    saveLabel: 'Взять этот цвет',
+    back: '/markers/numbers',
+    start: how === 'move' ? spot : null,
+    save: async ({ lab, rgb, flags }, chosen) => {
+      const color: CellColor = { lab, rgb, flags };
+      state.retaken.set(cell, { ...color, spot: chosen.photo === spot.photo ? chosen : snippet(chosen) });
+      state.card.colors = state.card.colors?.map((old, i) => (i === cell ? color : old));
+      // Человек сам выбрал это место, поэтому образец идёт в набор даже с отметкой.
+      state.skipped.delete(cell);
+      state.decided.set(cell, false);
+      toast(`${name}: цвет обновлён. Сохраните карточку, когда проверите остальные`);
+    },
+  });
 }
 
 /** Перед записью: повторы нужно исправить, остальное можно оставить как есть. true — можно записывать. */
@@ -442,6 +501,7 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
   if (!saved.colors) return `/markers/shoot/${id}`;
   const card: CardLayout = { ...saved, cells: [...saved.cells], names: saved.names && [...saved.names] };
   const skipped = leftOut(saved, set);
+  const spotIn = (cell: number): Spot | null => findSpot(saved.cells[cell], saved.colors?.[cell]?.lab);
   const footer = h('div', { class: 'stack' });
   const board = numbersBoard({
     card,
@@ -449,10 +509,15 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
     unsure: new Set(),
     checked: new Set(card.cells.keys()),
     skipped,
-    crop: null,
+    draft: false,
+    picture: (cell) => {
+      const spot = spotIn(cell);
+      return spot && spotPicture(spot);
+    },
     onChange: () => fill(footer, h('button', { class: 'button primary', type: 'button', on: { click: () => void save() } }, 'Сохранить изменения')),
-    onMeasure: (number) => void measureAlone(number),
+    onMeasure: (cell, how) => void measureAlone(cell, how),
   });
+  comeBack(card, board);
   const save = async (): Promise<void> => {
     if (!(await settleDoubts(board.doubts(), card, skipped, (cells) => board.edit(cells)))) return;
     try {
@@ -464,39 +529,18 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
     }
   };
   /** Уходим с экрана, поэтому сначала записываем правки. */
-  const measureAlone = async (number: number): Promise<void> => {
+  const measureAlone = async (cell: number, how: 'move' | 'shoot'): Promise<void> => {
     if (footer.hasChildNodes()) await save();
-    if (!footer.hasChildNodes()) go(`/markers/dropper/${number}`);
-  };
-  const removal = isBuiltIn(id) ? 'Стереть цвета карточки' : 'Удалить карточку';
-  const remove = async (): Promise<void> => {
-    const yes = await ask({
-      title: `${removal}?`,
-      text: isBuiltIn(id)
-        ? 'Маркеры этой карточки удалятся из набора. Номера останутся: чтобы вернуть цвета, достаточно снять карточку заново.'
-        : `«${card.title}» и цвета её маркеров удалятся из набора. Чтобы вернуть их, карточку придётся снять заново.`,
-      yes: 'Удалить',
-      danger: true,
-    });
-    if (!yes) return;
-    await saveSet(removeCard(await loadSet(), id));
-    goBack('/markers');
+    if (footer.hasChildNodes()) return;
+    visited = { cardId: id, cell };
+    go(`/markers/dropper/${card.cells[cell]}/${how}`);
   };
   return {
     title: card.title,
     tab: 'markers',
     back: '/markers',
     focused: true,
-    actions: h(
-      'button',
-      {
-        class: 'icon-button',
-        type: 'button',
-        'aria-label': 'Ещё',
-        on: { click: () => void menu(card.title, [{ label: removal, danger: true, run: () => void remove() }]) },
-      },
-      icon('more'),
-    ),
+    actions: cardMenu(saved),
     body: [
       card.measuredAt && h('p', { class: 'hint' }, `Цвета сняты: ${when(card.measuredAt)}`),
       h('button', { class: 'button', type: 'button', on: { click: () => go(`/markers/shoot/${id}`) } }, icon('camera'), 'Переснять карточку'),
@@ -504,4 +548,35 @@ export async function cardScreen([id]: string[]): Promise<Screen | string> {
     ],
     footer,
   };
+}
+
+/** «Ещё» → удалить. Одинаково для снятой карточки и для той, что бросили на полпути. */
+function cardMenu({ id, title, colors }: CardLayout): HTMLElement {
+  const label = isBuiltIn(id) ? 'Стереть цвета карточки' : 'Удалить карточку';
+  const remove = async (): Promise<void> => {
+    const yes = await ask({
+      title: `${label}?`,
+      text: isBuiltIn(id)
+        ? 'Маркеры этой карточки удалятся из набора. Номера останутся: чтобы вернуть цвета, достаточно снять карточку заново.'
+        : colors
+          ? `«${title}» и цвета её маркеров удалятся из набора. Чтобы вернуть их, карточку придётся снять заново.`
+          : `«${title}» удалится вместе со своими номерами. Цвета с неё ещё не сняты, поэтому маркеры в наборе останутся как есть.`,
+      yes: 'Удалить',
+      danger: true,
+    });
+    if (!yes) return;
+    try {
+      await saveSet(removeCard(await loadSet(), id));
+      if (work?.card.id === id) work = null;
+      toast(isBuiltIn(id) ? 'Цвета карточки стёрты' : `${title} удалена`);
+      goBack('/markers');
+    } catch (error) {
+      oops('Не получилось удалить.', error);
+    }
+  };
+  return h(
+    'button',
+    { class: 'icon-button', type: 'button', 'aria-label': 'Ещё', on: { click: () => void menu(title, [{ label, danger: true, run: () => void remove() }]) } },
+    icon('more'),
+  );
 }

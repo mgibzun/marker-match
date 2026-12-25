@@ -172,6 +172,25 @@ function writeCells(
   return { ...putCard(set, card), markers: [...markers.values()].sort((a, b) => a.number - b.number) };
 }
 
+/**
+ * Записать цвет одного маркера. Если его образец есть на снятой карточке, ячейка получает тот же цвет:
+ * иначе на экране карточки остался бы прежний.
+ */
+export function applyOne(set: MarkerSet, number: number, { lab, rgb, flags }: CellColor): MarkerSet {
+  const old = set.markers.find((marker) => marker.number === number);
+  const taken = set.cards.filter(({ colors, cells }) => colors && cells.includes(number));
+  const card = taken.find(({ id }) => id === old?.source?.cardId) ?? taken[0];
+  const cell = card ? (card.id === old?.source?.cardId && card.cells[old.source.cell] === number ? old.source.cell : card.cells.indexOf(number)) : -1;
+  const name = old?.name ?? set.cards.map(({ cells, names }) => names?.[cells.indexOf(number)]).find(Boolean) ?? undefined;
+  const source = card && { cardId: card.id, cell };
+  const marker: StoredMarker = { number, name, lab, rgb, enabled: old?.enabled ?? true, measuredAt: now(), source, quality: flags };
+  return {
+    ...set,
+    cards: set.cards.map((item) => (item === card ? { ...item, colors: item.colors?.map((color, i) => (i === cell ? { lab, rgb, flags } : color)) } : item)),
+    markers: [...set.markers.filter((item) => item !== old), marker].sort((a, b) => a.number - b.number),
+  };
+}
+
 /** Обновить только саму карточку, цвета в наборе не трогать. */
 export function putCard(set: MarkerSet, card: CardLayout): MarkerSet {
   const exists = set.cards.some(({ id }) => id === card.id);

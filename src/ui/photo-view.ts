@@ -24,6 +24,9 @@ export interface Pen {
   tag(text: string, point: Point, size: number, alert?: boolean): void;
 }
 
+/** Отметка на вырезке: четырёхугольник или кружок, в пикселях фото. */
+export type Mark = readonly Point[] | { center: Point; radius: number };
+
 export interface PhotoViewOptions {
   picture: Picture;
   label: string;
@@ -507,16 +510,16 @@ function makePen(ctx: CanvasRenderingContext2D, scale: number, x: number, y: num
  * Вырезать четырёхугольник с фото и поставить его ровно: сторона [0]→[1] становится верхней.
  * Без учёта перспективы — для маленьких картинок этого достаточно.
  */
-export function cutOut(picture: Picture, quad: readonly Point[], width: number, height: number): HTMLCanvasElement {
+export function cutOut(picture: Picture, quad: readonly Point[], width: number, height: number, mark?: Mark): HTMLCanvasElement {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const canvas = h('canvas', { width: Math.round(width * dpr), height: Math.round(height * dpr), 'aria-hidden': 'true' });
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
-  paintCutOut(canvas, picture, quad);
+  paintCutOut(canvas, picture, quad, mark);
   return canvas;
 }
 
-export function paintCutOut(canvas: HTMLCanvasElement, picture: Picture, [p0, p1, , p3]: readonly Point[]): void {
+export function paintCutOut(canvas: HTMLCanvasElement, picture: Picture, [p0, p1, , p3]: readonly Point[], mark?: Mark): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   // Стороны вырезки в пикселях фото на один пиксель холста, затем обратное преобразование.
@@ -533,4 +536,21 @@ export function paintCutOut(canvas: HTMLCanvasElement, picture: Picture, [p0, p1
   ctx.setTransform(a, b, c, d, -(a * p0.x + c * p0.y), -(b * p0.x + d * p0.y));
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(picture.bitmap, 0, 0, picture.width, picture.height);
+  if (!mark) return;
+  // Холст уже в координатах фото, поэтому толщину линии переводим из точек экрана.
+  const thin = (canvas.width / (canvas.clientWidth || parseFloat(canvas.style.width) || canvas.width)) * Math.sqrt(Math.abs(det));
+  ctx.beginPath();
+  if ('radius' in mark) ctx.arc(mark.center.x, mark.center.y, mark.radius, 0, Math.PI * 2);
+  else {
+    mark.forEach(({ x, y }, i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+  }
+  for (const [width, color] of [
+    [4, HALO],
+    [2, '#fff'],
+  ] as const) {
+    ctx.lineWidth = width * thin;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
 }

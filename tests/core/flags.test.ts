@@ -12,7 +12,13 @@ import { legendScene } from './legend-scene.ts';
 
 const ROWS = 3;
 const COLS = 4;
-type Cell = { paint?: Rgb; /** Наибольшая прибавка света в пятнах блика. */ glare?: number };
+type Cell = {
+  paint?: Rgb;
+  /** Наибольшая прибавка света в пятнах блика. */
+  glare?: number;
+  /** Во сколько раз гладкая краска ярче, чем paint. */
+  gain?: number;
+};
 const EMPTY = 0;
 const CREAM = 1;
 const WHITE = 2;
@@ -40,7 +46,7 @@ const daylight = (x: number, y: number): LinearRgb => {
 };
 
 /** step — шаг сетки в пикселях. */
-function cardScene(step = 110, light = daylight): { image: RasterImage; grid: CardGrid } {
+function cardScene(step = 110, light = daylight, cells = CELLS): { image: RasterImage; grid: CardGrid } {
   const [width, height] = [(COLS + 0.5) * step, (ROWS + 0.5) * step].map(Math.round);
   const { toSurface } = placed([{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }], COLS + 0.5, ROWS + 0.5);
   const paint = (x: number, y: number): LinearRgb | null => {
@@ -48,14 +54,14 @@ function cardScene(step = 110, light = daylight): { image: RasterImage; grid: Ca
     const [c, r] = [Math.round(u), Math.round(v)];
     if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return null;
     const [du, dv] = [u - c, v - r];
-    const cell = CELLS[r * COLS + c];
+    const cell = cells[r * COLS + c];
     if (Math.abs(du) > 0.44 || Math.abs(dv) > 0.26) return null;
     const outline = Math.abs(du) > 0.42 || Math.abs(dv) > 0.24;
     if (!cell.paint) return outline ? [0.05, 0.05, 0.05] : null;
     const color = linear(cell.paint);
     const shown = cell.glare ? cell.glare * shine(du, dv) : 0;
     // Сквозь слой краски контур едва виден.
-    return color.map((value) => (outline ? 0.8 : 1) * value + shown) as LinearRgb;
+    return color.map((value) => (outline ? 0.8 : (cell.gain ?? 1)) * value + shown) as LinearRgb;
   };
   const at = (u: number, v: number): Point => ({ x: (u + 0.75) * step, y: (v + 0.75) * step });
   const image = render({ width, height, light: (x, y) => light((x * 110) / step, (y * 110) / step), layers: [{ toSurface, paint }], noise: 1 });
@@ -78,6 +84,23 @@ test('карточка: почти белая краска не считаетс
   assert.ok(fromPaper(WHITE) < 2, `белая краска: ${fromPaper(WHITE).toFixed(1)}`);
   assert.ok(fromPaper(CREAM) > 2.5, `кремовая: ${fromPaper(CREAM).toFixed(1)}`);
   assert.deepEqual([cells[WHITE].flags, cells[CREAM].flags], [[], []]);
+});
+
+test('карточка: блик на бледной краске отличается от гладкой белой краски, которая белее бумаги', () => {
+  const white: Rgb = [255, 254, 250];
+  const cream: Rgb = [252, 246, 236];
+  const cells: Cell[] = [
+    { paint: white }, { paint: white, gain: 1.05 }, { paint: white, gain: 1.1 }, { paint: white, glare: 0.2 },
+    { paint: cream, glare: 0.2 }, { paint: cream }, { paint: [255, 246, 190], gain: 1.2 }, { paint: white, gain: 1.05, glare: 0.2 },
+    {}, { paint: [252, 240, 242] }, { paint: [252, 240, 242], glare: 0.25 }, { paint: white },
+  ];
+  // Рваные отсветы на белой, кремовой и розовой, а у гладкой жёлтой такой яркости без блика не бывает.
+  for (const step of [110, 70]) {
+    const { image, grid } = cardScene(step, daylight, cells);
+    const measured = measureCard(image, grid).cells;
+    assert.deepEqual(flagged(measured, 'glare'), [3, 4, 6, 7, 10], `шаг ${step}`);
+    assert.deepEqual(flagged(measured, 'unpainted'), [8], `шаг ${step}`);
+  }
 });
 
 test('карточка: пустые находятся и на мелком фото, где контур размыт', () => {
@@ -145,10 +168,11 @@ test('легенда: сильный блик на квадрате даёт ф�
 /** Номера ячеек по строкам. Центры угловых образцов сняты с фото. */
 const REAL: { name: string; corners: number[]; unpainted: number[]; glare: number[]; pale: number[] }[] = [
   // Ещё один блик, 135 в ячейке 47, ровный: он виден только в сравнении с другим снимком.
+  // На последней карточке 35 — это 259 Soft Pink с полосами отсветов, 71 — гладкий 320 White.
   { name: 'card-1-sun', corners: [1141, 91, 1126, 1394, 634, 1403, 643, 73], unpainted: [], glare: [23], pale: [38] },
   { name: 'card-a-yellow-green-blue', corners: [96, 851, 1423, 841, 1436, 1342, 88, 1352], unpainted: [3, 65], glare: [23], pale: [14] },
   { name: 'card-b-mixed', corners: [1157, 141, 1153, 1395, 680, 1395, 685, 138], unpainted: [14, 29, 41, 56, 59, 65], glare: [], pale: [68, 69] },
-  { name: 'card-c-pink-purple', corners: [99, 869, 1419, 853, 1438, 1363, 87, 1362], unpainted: [25, 29], glare: [11], pale: [16, 35, 71] },
+  { name: 'card-c-pink-purple', corners: [99, 869, 1419, 853, 1438, 1363, 87, 1362], unpainted: [25, 29], glare: [11, 35], pale: [16, 71] },
 ];
 
 /** Уменьшить фото вдвое, усредняя свет. */

@@ -12,6 +12,7 @@ import { ask, sheet } from '../../ui/sheet.ts';
 import { css, inkOn, plural, qualityNotes, when } from '../../ui/words.ts';
 import { firstNumbers, leftOut } from './cards.ts';
 import { readyOffer } from './ready-offer.ts';
+import { findSpot, spotPicture } from './spots.ts';
 
 type Order = 'number' | 'color';
 let order: Order = 'number';
@@ -154,20 +155,30 @@ function hueStep([, a, b]: Lab): number {
 
 async function showMarker(marker: StoredMarker, set: MarkerSet): Promise<void> {
   const card = set.cards.find(({ id }) => id === marker.source?.cardId);
+  const spot = findSpot(marker.number, marker.lab);
   const from = (await readyNumbers(set)).has(marker.number) ? 'Из готового набора' : (card?.title ?? 'Измерен отдельно');
-  const answer = await sheet<'measure' | 'remove'>({ title: `Маркер ${marker.number}` }, (close) => [
-    h('div', { class: 'big-swatch', style: { background: css(marker.rgb) } }),
+  const answer = await sheet<'move' | 'shoot' | 'remove'>({ title: `Маркер ${marker.number}` }, (close) => [
+    spot
+      ? h(
+          'div',
+          { class: 'compare' },
+          h('figure', null, spotPicture(spot), h('figcaption', null, 'На фото')),
+          h('figure', null, h('div', { class: 'cell-swatch', style: { background: css(marker.rgb) } }), h('figcaption', null, 'Измерено')),
+        )
+      : h('div', { class: 'big-swatch', style: { background: css(marker.rgb) } }),
     marker.name && h('p', null, marker.name),
     h('p', { class: 'hint' }, `${from}, ${when(marker.measuredAt)}`),
     qualityNotes([{ name: String(marker.number), flags: marker.quality ?? [] }]).map((note) => h('p', { class: 'note' }, note)),
     h(
       'div',
       { class: 'stack' },
-      h('button', { class: 'button', type: 'button', on: { click: () => close('measure') } }, icon('dropper'), 'Измерить заново по фото'),
+      spot && h('button', { class: 'button', type: 'button', on: { click: () => close('move') } }, 'Выбрать другое место'),
+      h('button', { class: 'button', type: 'button', on: { click: () => close('shoot') } }, icon('camera'), 'Перефоткать'),
+      !spot && h('p', { class: 'hint' }, 'Если цвет кажется неверным, снимите мазок или образец ещё раз. Выбрать другое место на прежнем фото можно, только пока оно открыто: снимки приложение не хранит.'),
       h('button', { class: 'button danger-text', type: 'button', on: { click: () => close('remove') } }, 'Убрать из набора'),
     ),
   ]);
-  if (answer === 'measure') go(`/markers/dropper/${marker.number}`);
+  if (answer === 'move' || answer === 'shoot') go(`/markers/dropper/${marker.number}/${answer}`);
   if (answer !== 'remove') return;
   const yes = await ask({ title: `Убрать маркер ${marker.number}?`, text: 'Он перестанет предлагаться при подборе.', yes: 'Убрать', danger: true });
   if (!yes) return;

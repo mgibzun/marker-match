@@ -7,7 +7,7 @@ import type { CoreApi, RasterImage } from '../../core/index.ts';
 import type { EngineReply, EngineRequest } from './engine-worker.ts';
 
 type ImageMethod = 'measureCard' | 'refineCardGrid' | 'measurePoint' | 'detectLegend';
-type Method = ImageMethod | 'matchLegend';
+type Method = ImageMethod | 'matchLegend' | 'missingColors';
 type Rest<A> = A extends [RasterImage, ...infer Tail] ? Tail : never;
 
 let worker: Worker | null | undefined;
@@ -78,4 +78,6 @@ export const engine = {
   detectLegend: withImage('detectLegend'),
   matchLegend: (...args: Parameters<CoreApi['matchLegend']>): Promise<ReturnType<CoreApi['matchLegend']>> =>
     call('matchLegend', null, args) as Promise<ReturnType<CoreApi['matchLegend']>>,
+  missingColors: (...args: Parameters<CoreApi['missingColors']>): Promise<ReturnType<CoreApi['missingColors']>> =>
+    call('missingColors', null, args) as Promise<ReturnType<CoreApi['missingColors']>>,
 };

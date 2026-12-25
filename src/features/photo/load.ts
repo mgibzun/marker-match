@@ -1,6 +1,6 @@
 /** Фото из файла → растр для ядра и картинка для экрана (ТЗ 6.1, пункт 1). */
 import type { JpegEncoder } from '../../ai/index.ts';
-import type { RasterImage } from '../../core/index.ts';
+import type { Point, RasterImage } from '../../core/index.ts';
 import type { Picture } from '../../ui/photo-view.ts';
 
 export const MAX_SIDE = 3000;
@@ -38,6 +38,29 @@ export async function loadPhoto(file: Blob): Promise<Photo> {
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+/** Вырезать прямоугольник, при необходимости уменьшив. move переводит точки фото в точки вырезки. */
+export function cropPhoto(
+  photo: Photo,
+  area: { left: number; top: number; width: number; height: number },
+  maxSide: number,
+): { part: Photo; move: (point: Point) => Point; scale: number } {
+  const left = Math.max(0, Math.floor(area.left));
+  const top = Math.max(0, Math.floor(area.top));
+  const wide = Math.max(1, Math.min(photo.width, Math.ceil(area.left + area.width)) - left);
+  const tall = Math.max(1, Math.min(photo.height, Math.ceil(area.top + area.height)) - top);
+  const scale = Math.min(1, maxSide / Math.max(wide, tall));
+  const [width, height] = [Math.max(1, Math.round(wide * scale)), Math.max(1, Math.round(tall * scale))];
+  const { canvas, ctx } = makeCanvas(width, height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(photo.bitmap, left, top, wide, tall, 0, 0, width, height);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  return {
+    part: { image: { width, height, data }, bitmap: canvas, width, height },
+    move: ({ x, y }) => ({ x: (x - left) * scale, y: (y - top) * scale }),
+    scale,
+  };
 }
 
 function makeCanvas(width: number, height: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {

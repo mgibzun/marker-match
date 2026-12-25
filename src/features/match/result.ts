@@ -1,8 +1,10 @@
 /** Экран «Готовый код»: какой маркер для какого значка. Общий для нового подбора и сохранённой страницы. */
 import { go } from '../../app/router.ts';
 import type { Screen } from '../../app/router.ts';
+import { srgbToLab } from '../../core/index.ts';
 import type { MatchMode } from '../../core/index.ts';
 import { loadDraft, loadSet, saveDraft } from '../../storage/db.ts';
+import { loadSettings, saveSettings } from '../../storage/settings.ts';
 import { SET_SIZE } from '../../storage/types.ts';
 import type { PageCode, StoredPick } from '../../storage/types.ts';
 import { fill, h } from '../../ui/dom.ts';
@@ -73,6 +75,7 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
   let opened = -1;
   /** Что изменил последний пересчёт: порядковый номер значка → прежний маркер. */
   let changed = new Map<number, number | null>();
+  let light = loadSettings().codeOrder === 'light';
   const body = h('div', { class: 'code' });
 
   /** Пересчитать код, показать и записать. Прежний можно вернуть. */
@@ -92,6 +95,8 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
     }
     changed = changes(before, code);
     render();
+    // От светлых к тёмным: с новым маркером строка могла уехать.
+    if (light) body.querySelector('.row.open')?.scrollIntoView({ block: 'nearest' });
     toast(message(before, code), {
       label: 'Вернуть',
       run: () => {
@@ -116,6 +121,7 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
     const { legend, picks, mode, thumbnail, palette } = code;
     const owner = new Map(picks.map(({ markerNumber }, i) => [markerNumber, i]));
     const symbolsOf = (indexes: number[]): string => listed(indexes.map((i) => legend[i].symbol));
+    const order = light ? lightFirst(code) : picks.map((_, index) => ({ index, step: null }));
     fill(
       body,
       thumbnail && h('img', { class: 'photo-strip', src: thumbnail, alt: 'Полоска цветов с фото' }),
@@ -123,10 +129,13 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
         markers.length < SET_SIZE / 2 &&
         h('p', { class: 'note' }, `В наборе пока ${plural(markers.length, 'маркер', 'маркера', 'маркеров')} из ${SET_SIZE}. Добавьте остальные карточки, и совпадения станут точнее.`),
       mode !== 'harmony' && h('p', { class: 'hint' }, `Способ подбора: ${MODES.find((item) => item.mode === mode)?.label.toLowerCase()}`),
+      picks.length > 1 && orderSwitch(),
+      light && h('p', { class: 'hint' }, 'Сначала самые светлые маркеры, в конце самые тёмные.'),
       h(
         'ol',
         { class: 'rows' },
-        picks.map((item, i) => {
+        order.map(({ index: i, step }) => {
+          const item = picks[i];
           const open = i === opened;
           const toggle = (): void => {
             opened = open ? -1 : i;
@@ -138,7 +147,7 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
             h(
               'button',
               { type: 'button', class: 'row-main', 'aria-expanded': String(open), on: { click: toggle } },
-              h('span', { class: 'sign' }, legend[i].symbol),
+              h('span', { class: 'sign' }, light && step !== null && h('small', null, `шаг ${step}`), legend[i].symbol),
               h('span', { class: 'swatch', style: { background: css(legend[i].rgb) }, title: 'Цвет на странице' }),
               icon('arrow'),
               h('span', { class: 'swatch', style: { background: colorOf(code, item.markerNumber) }, title: 'Цвет маркера' }),
@@ -151,6 +160,26 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
         }),
       ),
     );
+
+    function orderSwitch(): HTMLElement {
+      const option = (label: string, value: boolean): HTMLElement =>
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-pressed': String(value === light),
+            on: {
+              click: () => {
+                light = value;
+                saveSettings({ codeOrder: light ? 'light' : 'symbols' });
+                render();
+              },
+            },
+          },
+          label,
+        );
+      return h('div', { class: 'segments whole', role: 'group', 'aria-label': 'Порядок строк' }, option('По порядку значков', false), option('С чего начать', true));
+    }
 
     function details(item: StoredPick, index: number): HTMLElement {
       const spares = item.candidates.filter(({ markerNumber }) => markerNumber !== item.markerNumber).slice(0, SPARES);
@@ -219,6 +248,25 @@ export async function codeScreen(options: CodeScreenOptions): Promise<Screen> {
     body,
     footer: options.footer && h('div', { class: 'stack' }, options.footer),
   };
+}
+
+/**
+ * Порядок закрашивания (ТЗ FR-33): от самого светлого маркера к самому тёмному, белый первым.
+ * Светлоту берём у маркера, а не у цвета страницы. Один маркер на несколько значков — один шаг.
+ */
+export function lightFirst({ picks, palette }: PageCode): { index: number; step: number | null }[] {
+  const lightness = (number: number | null): number => {
+    const rgb = number === null ? undefined : palette[number];
+    return rgb ? srgbToLab(rgb)[0] : -1;
+  };
+  const steps = new Map<number, number>();
+  return picks
+    .map(({ markerNumber }, index) => ({ index, markerNumber, light: lightness(markerNumber) }))
+    .sort((a, b) => b.light - a.light || (a.markerNumber ?? 0) - (b.markerNumber ?? 0) || a.index - b.index)
+    .map(({ index, markerNumber }) => {
+      if (markerNumber !== null && !steps.has(markerNumber)) steps.set(markerNumber, steps.size + 1);
+      return { index, step: markerNumber === null ? null : (steps.get(markerNumber) ?? null) };
+    });
 }
 
 const colorOf = (code: PageCode, number: number | null): string => {

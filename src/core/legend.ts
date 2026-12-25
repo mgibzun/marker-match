@@ -2,10 +2,10 @@
 import { linearToLab, luminance } from './color.ts';
 import type { LinearRgb } from './color.ts';
 import { distance, inside, midpoint, quadHomography, rectQuad, sampleLinear, subQuad } from './geometry.ts';
+import { isPrintGlare } from './glare.ts';
 import {
   backgroundPixels,
   buildMeasurement,
-  hasGlare,
   medianLab,
   paperColor,
   sampleZone,
@@ -1068,7 +1068,7 @@ function measureSquare(image: RasterImage, quad: Quad, sides: PaperSides): Legen
   );
   const measured = buildMeasurement(backgroundPixels(labs, rim.length ? medianLab(rim) : null), white(0.5), zone);
   // Значок внутри квадрата не отличить от пятна блика, поэтому верим только одному: печать не бывает ярче бумаги.
-  if (hasGlare(image, { ...measured, flags: [] }, white(0.5))) measured.flags.push('glare');
+  if (isPrintGlare(sampleZone(image, zone), white(0.5))) measured.flags.push('glare');
   return measured;
 }
 

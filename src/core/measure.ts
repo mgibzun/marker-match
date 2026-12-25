@@ -188,7 +188,7 @@ export function buildMeasurement(
 /** Виден ли в измеренной зоне блик. */
 export function hasGlare(
   image: RasterImage,
-  { zone, flags }: Measurement,
+  { lab, zone, flags }: Measurement,
   white: LinearRgb,
   accept: (u: number, v: number) => boolean = () => true,
 ): boolean {
@@ -198,7 +198,7 @@ export function hasGlare(
     places.push([u, v]);
     return true;
   });
-  return isGlare(places, pixels, white, flags.includes('uneven'));
+  return isGlare(places, pixels, white, Math.hypot(lab[1], lab[2]), flags.includes('uneven'));
 }
 
 /**

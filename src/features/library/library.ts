@@ -87,7 +87,10 @@ export async function bookScreen([id]: string[]): Promise<Screen | string> {
     back: '/library',
     actions: h('button', { class: 'icon-button', type: 'button', 'aria-label': 'Ещё', on: { click: () => void more() } }, icon('more')),
     body: own.length
-      ? h('ul', { class: 'cards' }, own.map(pageLink))
+      ? [
+          h('a', { class: 'button', href: `#/library/missing/${id}` }, 'Каких цветов не хватает'),
+          h('ul', { class: 'cards' }, own.map(pageLink)),
+        ]
       : h('p', { class: 'lead' }, 'В этой книге пока нет сохранённых страниц.'),
   };
 }

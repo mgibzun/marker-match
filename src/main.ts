@@ -2,7 +2,8 @@
 import { startRouter } from './app/router.ts';
 import { startUpdates } from './app/update.ts';
 import { bookScreen, libraryScreen, pageScreen } from './features/library/library.ts';
-import { cardScreen, numbersScreen, shootScreen, zonesScreen } from './features/markers/calibrate.ts';
+import { missingScreen } from './features/library/missing.ts';
+import { cardScreen, numbersScreen, sampleScreen, shootScreen, zonesScreen } from './features/markers/calibrate.ts';
 import { dropperScreen } from './features/markers/dropper.ts';
 import { markersScreen } from './features/markers/markers.ts';
 import { checkScreen } from './features/match/check.ts';
@@ -25,12 +26,15 @@ startRouter({
   '/library': libraryScreen,
   '/library/book/:id': bookScreen,
   '/library/page/:id': pageScreen,
+  '/library/missing/:id': missingScreen,
   '/markers': markersScreen,
   '/markers/shoot/:id': shootScreen,
   '/markers/zones': zonesScreen,
   '/markers/numbers': numbersScreen,
+  '/markers/sample/:cell/:how': sampleScreen,
   '/markers/card/:id': cardScreen,
   '/markers/dropper/:number': dropperScreen,
+  '/markers/dropper/:number/:how': dropperScreen,
   '/settings': settingsScreen,
 });
 

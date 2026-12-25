@@ -12,6 +12,8 @@ export interface Settings {
   model: string;
   /** failed — распознавание не удалось или его прервали, но часть запросов уже оплачена. */
   lastUsage?: { what: 'legend' | 'card'; at: string; usage: AiUsage; failed?: boolean };
+  /** Порядок строк готового кода: по значкам или от светлых маркеров к тёмным. */
+  codeOrder?: 'symbols' | 'light';
   /** Книга, в которую сохраняли последней. */
   lastBookId?: string;
 }
