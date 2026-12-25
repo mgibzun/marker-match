@@ -126,7 +126,7 @@ export function applyCard(set: MarkerSet, card: CardLayout, skipped: ReadonlySet
   const kept = (cell: number): StoredMarker | undefined => (skipped.has(cell) ? before.get(cell) : undefined);
   const colors = card.colors?.map((color, i): CellColor => {
     const old = kept(i);
-    return old ? { lab: old.lab, rgb: old.rgb, flags: old.quality ?? [] } : color;
+    return old ? { lab: old.lab, rgb: old.rgb, flags: old.quality ?? [], toned: old.toned } : color;
   });
   const all = [...card.cells.keys()];
   return writeCells(
@@ -187,6 +187,7 @@ function writeCells(
       measuredAt,
       source: { cardId: card.id, cell },
       quality: color.flags,
+      toned: color.toned,
     });
   }
   return { ...putCard(set, card), markers: [...markers.values()].sort((a, b) => a.number - b.number) };
@@ -196,17 +197,17 @@ function writeCells(
  * Записать цвет одного маркера. Если его образец есть на снятой карточке, ячейка получает тот же цвет:
  * иначе на экране карточки остался бы прежний.
  */
-export function applyOne(set: MarkerSet, number: number, { lab, rgb, flags }: CellColor): MarkerSet {
+export function applyOne(set: MarkerSet, number: number, { lab, rgb, flags, toned }: CellColor): MarkerSet {
   const old = set.markers.find((marker) => marker.number === number);
   const taken = set.cards.filter(({ colors, cells }) => colors && cells.includes(number));
   const card = taken.find(({ id }) => id === old?.source?.cardId) ?? taken[0];
   const cell = card ? (card.id === old?.source?.cardId && card.cells[old.source.cell] === number ? old.source.cell : card.cells.indexOf(number)) : -1;
   const name = old?.name ?? set.cards.map(({ cells, names }) => names?.[cells.indexOf(number)]).find(Boolean) ?? undefined;
   const source = card && { cardId: card.id, cell };
-  const marker: StoredMarker = { number, name, lab, rgb, enabled: old?.enabled ?? true, measuredAt: now(), source, quality: flags };
+  const marker: StoredMarker = { number, name, lab, rgb, enabled: old?.enabled ?? true, measuredAt: now(), source, quality: flags, toned };
   return {
     ...set,
-    cards: set.cards.map((item) => (item === card ? { ...item, colors: item.colors?.map((color, i) => (i === cell ? { lab, rgb, flags } : color)) } : item)),
+    cards: set.cards.map((item) => (item === card ? { ...item, colors: item.colors?.map((color, i) => (i === cell ? { lab, rgb, flags, toned } : color)) } : item)),
     markers: [...set.markers.filter((item) => item !== old), marker].sort((a, b) => a.number - b.number),
   };
 }

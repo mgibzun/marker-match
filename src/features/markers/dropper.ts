@@ -13,7 +13,7 @@ import { engine } from '../photo/engine.ts';
 import type { Photo } from '../photo/load.ts';
 import { photoButtons, shootingTips } from '../photo/pick.ts';
 import { applyOne } from './cards.ts';
-import { circleSpot, findSpot, keepSpot, snippet } from './spots.ts';
+import { circleSpot, findSpot, keepSpot, snippet, spotColor } from './spots.ts';
 import type { Spot } from './spots.ts';
 
 /** Радиус кружка на экране. Приблизили фото — кружок захватывает меньший участок краски. */
@@ -41,7 +41,7 @@ export async function dropperScreen([param, how]: string[]): Promise<Screen | st
     back: parent,
     start,
     save: async (found, spot) => {
-      await saveSet(applyOne(await loadSet(), number, found));
+      await saveSet(applyOne(await loadSet(), number, spotColor(found, spot)));
       keepSpot(number, found.lab, spot.photo === start?.photo ? spot : snippet(spot));
       toast(`Цвет маркера ${number} записан`);
     },

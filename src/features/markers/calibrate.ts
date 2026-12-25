@@ -41,7 +41,7 @@ import type { Review } from './cards.ts';
 import { spotScreen } from './dropper.ts';
 import { numbersBoard } from './numbers.ts';
 import type { Board } from './numbers.ts';
-import { findSpot, forgetCardPhoto, keepCardPhoto, keepSpot, snippet, spotPicture } from './spots.ts';
+import { findSpot, forgetCardPhoto, keepCardPhoto, keepSpot, snippet, spotColor, spotPicture } from './spots.ts';
 import type { Spot } from './spots.ts';
 
 interface Work extends Review {
@@ -208,15 +208,15 @@ async function locate(snap: boolean): Promise<boolean> {
       // Места, выбранные раньше на этом же фото, переводим в ту же шкалу светлоты, что и остальные образцы.
       for (const [i, { spot }] of state.retaken) {
         if (spot.photo !== state.photo || !('radius' in spot.mark)) continue;
-        const { lab, rgb, flags } = await engine.measurePoint(image, spot.point, spot.mark.radius, tone);
-        state.retaken.set(i, { lab, rgb, flags, spot: { ...spot, tone } });
+        const found = await engine.measurePoint(image, spot.point, spot.mark.radius, tone);
+        state.retaken.set(i, { ...spotColor(found, { tone }), spot: { ...spot, tone } });
       }
       state.corners = grid.corners;
       state.cells = cells;
       state.tone = tone;
-      state.card.colors = cells.map(({ lab, rgb, flags }, i) => {
+      state.card.colors = cells.map((cell, i) => {
         const own = state.retaken.get(i);
-        return own ? { lab: own.lab, rgb: own.rgb, flags: own.flags } : { lab, rgb, flags };
+        return own ? spotColor(own, own.spot) : spotColor(cell, { tone });
       });
       state.skipped = new Set(
         [...cells.keys()].filter((i) => state.decided.get(i) ?? skipReason(state.card, i, set, state.unsure) !== null),
@@ -492,8 +492,8 @@ export function sampleScreen([param, how]: string[]): Screen | string {
     saveLabel: 'Взять этот цвет',
     back: '/markers/numbers',
     start: how === 'move' ? spot : null,
-    save: async ({ lab, rgb, flags }, chosen) => {
-      const color: CellColor = { lab, rgb, flags };
+    save: async (found, chosen) => {
+      const color = spotColor(found, chosen);
       state.retaken.set(cell, { ...color, spot: chosen.photo === spot.photo ? chosen : snippet(chosen) });
       state.card.colors = state.card.colors?.map((old, i) => (i === cell ? color : old));
       // Человек сам выбрал это место, поэтому образец идёт в набор даже с отметкой.

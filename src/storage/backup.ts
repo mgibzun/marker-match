@@ -105,12 +105,13 @@ function marker(value: unknown): StoredMarker {
     measuredAt: text(raw.measuredAt, 'дата измерения'),
     source: source ? { cardId: text(source.cardId, 'карточка'), cell: count(source.cell, 'ячейка') } : undefined,
     quality: only(raw.quality, FLAGS),
+    toned: raw.toned === true || undefined,
   };
 }
 
 function cellColor(value: unknown): CellColor {
   const raw = object(value, 'цвет образца');
-  return { lab: lab(raw.lab), rgb: rgb(raw.rgb), flags: only(raw.flags, FLAGS) };
+  return { lab: lab(raw.lab), rgb: rgb(raw.rgb), flags: only(raw.flags, FLAGS), toned: raw.toned === true || undefined };
 }
 
 function card(value: unknown): CardLayout {

@@ -3,7 +3,8 @@
  * Фото последней сохранённой карточки и фрагменты отдельных снимков живут в памяти, пока открыто приложение.
  * На устройство снимки не записываются.
  */
-import type { Lab, Point, Quad, Tone } from '../../core/index.ts';
+import type { Lab, Measurement, Point, Quad, Tone } from '../../core/index.ts';
+import type { CellColor } from '../../storage/types.ts';
 import { cutOut } from '../../ui/photo-view.ts';
 import type { Mark } from '../../ui/photo-view.ts';
 import { cropPhoto } from '../photo/load.ts';
@@ -23,6 +24,14 @@ export interface Spot {
    */
   tone: Tone | null;
 }
+
+/** Измеренный цвет в том виде, в каком он хранится. */
+export const spotColor = ({ lab, rgb, flags }: Pick<Measurement, 'lab' | 'rgb' | 'flags'>, { tone }: Pick<Spot, 'tone'>): CellColor => ({
+  lab,
+  rgb,
+  flags,
+  toned: tone !== null || undefined,
+});
 
 /** Место, выбранное кружком. from — что показывали до этого на том же фото: там видна подпись образца. */
 export function circleSpot(photo: Photo, point: Point, radius: number, from: Spot | null = null): Spot {

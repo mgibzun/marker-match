@@ -1,7 +1,7 @@
 /** Предложение загрузить готовый набор с сайта на экране «Набор». Само сличение и слияние — в src/storage/ready.ts. */
 import { refresh } from '../../app/router.ts';
-import { applyReady, readyState, settleReady } from '../../storage/ready.ts';
-import type { ReadyState } from '../../storage/ready.ts';
+import { applyReady, readyState, settleReady, taken } from '../../storage/ready.ts';
+import type { ReadyChoice, ReadyState } from '../../storage/ready.ts';
 import type { MarkerSet } from '../../storage/types.ts';
 import { fill, h } from '../../ui/dom.ts';
 import { ask, oops, toast } from '../../ui/sheet.ts';
@@ -43,8 +43,9 @@ const button = (label: string, run: () => Promise<void>, primary = false): HTMLE
   h('button', { class: primary ? 'button primary' : 'button', type: 'button', on: { click: () => void run() } }, label);
 
 function card({ difference, stamp, total, settled, updated }: ReadyState): HTMLElement {
-  const [add, renew, own] = [difference.add.length, difference.renew.length, difference.own.length];
-  const useful = add + renew > 0;
+  const { wrong } = difference;
+  const [add, renew, untoned, own] = [difference.add.length, difference.renew.length, difference.untoned.length, difference.own.length];
+  const useful = add + renew + wrong.length;
   const later = async (): Promise<void> => {
     try {
       await settleReady(stamp);
@@ -53,39 +54,65 @@ function card({ difference, stamp, total, settled, updated }: ReadyState): HTMLE
       oops('Не получилось сохранить.', error);
     }
   };
-  const replace = own > 0 && button(useful ? 'Загрузить и заменить мои цвета' : 'Заменить мои цвета готовыми', () => replaceOwn(add + renew, own));
+  // Первой всегда идёт кнопка, после которой точные измерения человека остаются на месте.
+  const leave = button('Оставить мои цвета', later, !untoned);
+  const buttons =
+    useful + untoned > 0
+      ? [
+          button('Загрузить готовый набор', () => load('accurate'), true),
+          untoned > 0 && (useful > 0 ? button('Загрузить, но мои цвета оставить', () => load('keep')) : leave),
+          own > 0 && button('Загрузить и заменить все мои цвета', () => replaceOwn(useful, untoned, own)),
+          useful > 0 && button('Не сейчас', later),
+        ]
+      : [leave, button('Заменить мои цвета готовыми', () => replaceOwn(0, 0, own))];
   return h(
     'section',
     { class: 'summary' },
-    h('strong', null, updated && !settled ? 'Готовый набор обновился' : 'Есть готовый набор'),
-    h('p', null, `В нём уже измерены цвета ${plural(total, 'маркера', 'маркеров', 'маркеров')}.`),
+    h('strong', null, !add && !renew && wrong.length + untoned > 0 ? 'Часть ваших цветов лучше заменить' : updated && !settled ? 'Готовый набор обновился' : 'Есть готовый набор'),
+    h('p', null, `В готовом наборе измерены цвета ${plural(total, 'маркера', 'маркеров', 'маркеров')}.`),
     add > 0 && h('p', null, `Добавится: ${markers(add)}.`),
     renew > 0 && h('p', null, `Заменится: ${markers(renew)} из прежнего готового набора.`),
-    own > 0 && h('p', null, useful ? `Ещё ${markers(own)} вы измерили сами, ${own === 1 ? 'этот цвет останется вашим' : 'эти цвета останутся вашими'}.` : `Все они у вас уже есть, ${own} из них вы измерили сами.`),
-    // Первой всегда идёт кнопка, после которой измеренное человеком остаётся на месте.
-    h('div', { class: 'stack' }, useful ? [button('Загрузить готовый набор', () => load(false), true), replace, button('Не сейчас', later)] : [button('Оставить мои цвета', later, true), replace]),
+    wrong.length > 0 &&
+      h(
+        'p',
+        null,
+        wrong.length === 1
+          ? `Неверный цвет у маркера ${wrong[0]}: на карточке его образец закрашен другой краской. Он заменится готовым.`
+          : `Неверный цвет у маркеров ${wrong.join(', ')}: на карточках их образцы закрашены другой краской. Они заменятся готовыми.`,
+      ),
+    untoned > 0 &&
+      h('p', null, `Измерено вами без выравнивания светлоты: ${markers(untoned)}. Такие цвета бывают темнее или светлее настоящих. В готовом наборе они точнее, поэтому заменятся.`),
+    own > 0 &&
+      h(
+        'p',
+        null,
+        useful + untoned > 0
+          ? `${untoned ? 'С выравниванием светлоты вы измерили' : 'Ещё вы сами измерили'}: ${markers(own)}. ${own === 1 ? 'Этот цвет останется вашим' : 'Эти цвета останутся вашими'}.`
+          : `Все они у вас уже есть, ${own} из них вы измерили сами.`,
+      ),
+    h('div', { class: 'stack' }, buttons),
   );
 }
 
-async function replaceOwn(others: number, own: number): Promise<void> {
+async function replaceOwn(useful: number, untoned: number, own: number): Promise<void> {
   const yes = await ask({
     title: 'Заменить ваши цвета?',
-    text: `Вы измерили сами: ${markers(own)}. Вместо этих цветов встанут готовые${others ? `, и загрузятся остальные: ${others}` : ''}. Вернуть свои цвета можно будет, только если измерить их заново.`,
+    text: `Вы измерили сами: ${markers(own + untoned)}. Вместо этих цветов встанут готовые${useful ? `, и загрузятся остальные: ${useful}` : ''}. Вернуть свои цвета можно будет, только если измерить их заново.`,
     yes: 'Заменить мои цвета',
     no: 'Отмена',
     danger: true,
   });
-  if (yes) await load(true);
+  if (yes) await load('all');
 }
 
-async function load(withOwn: boolean): Promise<void> {
+async function load(choice: ReadyChoice): Promise<void> {
   try {
-    const done = await applyReady(withOwn);
+    const done = await applyReady(choice);
     if (!done) {
       toast('Готовый набор не скачался. Проверьте интернет и попробуйте ещё раз.');
       return;
     }
-    const replaced = done.renew.length + (withOwn ? done.own.length : 0);
+    const replaced = taken(done, choice).length - done.add.length;
     toast(['Готовый набор загружен', done.add.length && `добавлено: ${done.add.length}`, replaced && `заменено: ${replaced}`].filter(Boolean).join(', '));
     await refresh();
   } catch (error) {

@@ -23,12 +23,19 @@ export interface StoredMarker {
   /** Образец на карточке, с которого снят цвет. Нет — маркер измерен отдельно. */
   source?: { cardId: string; cell: number };
   quality?: QualityFlag[];
+  /**
+   * Светлота выровнена по печати карточки, как в готовом наборе. Нет признака — измерен без поправки:
+   * прежней версией приложения, со снимка без заголовка карточки или отдельно от неё.
+   */
+  toned?: boolean;
 }
 
 export interface CellColor {
   lab: Lab;
   rgb: Rgb;
   flags: QualityFlag[];
+  /** То же, что у StoredMarker. */
+  toned?: boolean;
 }
 
 export interface CardLayout {
@@ -65,6 +72,11 @@ export interface ReadyMemory {
   settled?: string;
   /** Подписи маркеров и карточек, взятых из готового набора: по ним видно, что измерил сам человек. */
   marks: string[];
+  /**
+   * Приложение уже проверило, нет ли в наборе неверных и невыровненных цветов. Нет признака — settled записан
+   * версией, которая их не различала, и о таких цветах человек ещё не решал.
+   */
+  checked?: boolean;
 }
 
 export interface LegendItem {
